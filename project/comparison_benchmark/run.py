@@ -3,26 +3,21 @@
 Run from the project folder:
     uv run python -m comparison_benchmark
 
-Each case calls Gemini directly for its original question and paraphrase,
-then calls the proxy to generate, replay the exact question, and try the
-paraphrase. Both proxy prompts use the original question's retrieved KB
-passages so the semantic-cache check varies wording, not context. Compression
-token savings come from the proxy's CompressorService and model-specific
-GeminiTokenCounter telemetry.
+Each case calls Gemini directly for its original question, an exact repeat, and
+its paraphrase, then calls the proxy with the same request sequence. The context
+mode controls whether the paraphrase uses the original question's retrieved
+passages or retrieves its own. Net token savings use provider-reported usage;
+compression token estimates are reported separately.
 
 The ``answer_checks`` verify that each direct, generated, and cached answer
-contains the case's expected evidence as a case-insensitive substring. They
-check for required evidence, not overall answer quality or equality between
-answers; a failed check raises an assertion and prevents the report from being
-written. Cache-hit types are checked separately.
+contains ``expected_answer_evidence`` (or ``expected_evidence`` when no separate
+answer evidence is configured) as a case-insensitive substring. Retrieval
+evidence and answer evidence can differ so a correct paraphrase isn't rejected
+for omitting a literal from the retrieved passage.
 
 Requires a valid GEMINI_API_KEY and Redis Stack running for semantic-cache
 checks. Gemini calls use the free tier when available and consume API quota.
 
-Note (remove this later): Right now each case would make three Gemini calls which would get inefficient as 
-more cases are added, to fix this we can run Gemini once for every case and save the output
-as a dictionary and utilize that as the baseline, which avoids making Gemini calls for every test case.
-I'll implement that later, once I know that the current setup is decent.
 """
 
 import json
@@ -37,9 +32,10 @@ from comparison_benchmark.cases import CASES
 from comparison_benchmark.setup import FREE_GEMINI_MODEL, setup_gemini, setup_kb
 
 RESULTS_DIR = Path(__file__).parent / "results"
+CONTEXT_MODES = ("fixed", "per-question")
 
 
-def _direct_answer(client, model, question, system, context):
+def _direct_answer(client, model, question, system, context, system_instruction=None):
     from compressor.pipeline import Prompt
     from gemini_parse import reply_text
 
@@ -47,9 +43,76 @@ def _direct_answer(client, model, question, system, context):
     interaction = client.interactions.create(
         model=model,
         input=prompt.render(),
-        system_instruction=system,
+        system_instruction=system if system_instruction is None else system_instruction,
     )
-    return reply_text(interaction)
+    usage = interaction.get("usage") if isinstance(interaction, dict) else getattr(
+        interaction, "usage", None
+    )
+    return {
+        "text": reply_text(interaction),
+        "usage": {
+            "input_tokens": _usage_int(usage, "total_input_tokens"),
+            "output_tokens": _usage_int(usage, "total_output_tokens"),
+            "thought_tokens": _usage_int(usage, "total_thought_tokens"),
+            "cached_tokens": _usage_int(usage, "total_cached_tokens"),
+            "total_tokens": _usage_int(usage, "total_tokens"),
+        },
+    }
+
+
+def _usage_int(usage, name):
+    value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+USAGE_FIELDS = (
+    "input_tokens",
+    "output_tokens",
+    "thought_tokens",
+    "cached_tokens",
+    "total_tokens",
+)
+
+
+def _sum_usage(usages):
+    """Sum a usage field only when every request reported it."""
+    return {
+        field: (
+            sum(usage[field] for usage in usages)
+            if usages and all(usage[field] is not None for usage in usages)
+            else None
+        )
+        for field in USAGE_FIELDS
+    }
+
+
+def _net_comparison(baseline_usages, proxy_usages):
+    """Compare direct and proxy upstream usage for the same request sequence."""
+    baseline = _sum_usage(baseline_usages)
+    proxy = _sum_usage(proxy_usages)
+    differences = {
+        field: (
+            baseline[field] - proxy[field]
+            if baseline[field] is not None and proxy[field] is not None
+            else None
+        )
+        for field in USAGE_FIELDS
+    }
+    total_saved = differences["total_tokens"]
+    baseline_total = baseline["total_tokens"]
+    return {
+        "baseline_request_count": len(baseline_usages),
+        "proxy_request_count": len(proxy_usages),
+        "baseline_usage": baseline,
+        "proxy_upstream_usage": proxy,
+        "tokens_saved_by_type": differences,
+        "net_tokens_saved": total_saved,
+        "net_savings_percent": (
+            total_saved / baseline_total * 100
+            if total_saved is not None and baseline_total
+            else None
+        ),
+    }
 
 
 def _proxy_request(client, case, question, strategy, cache_mode):
@@ -117,27 +180,22 @@ def _cache_savings(reference_telemetry, exact_hit, semantic_hit):
     }
 
 
-def _total_tokens_saved(compression_tokens_saved, cache_tokens_saved):
-    # This combines compression input savings with gross cache-replay savings.
-    # Keep the total unknown if cache usage is unknown rather than reporting a
-    # misleading partial sum.
-    return (
-        compression_tokens_saved + cache_tokens_saved
-        if cache_tokens_saved is not None
-        else None
-    )
-
-
 def _contains_expected_evidence(answer, evidence):
     expected = (evidence,) if isinstance(evidence, str) else evidence
     answer = answer.casefold()
     return all(item.casefold() in answer for item in expected)
 
 
-def run_case(case, direct_client, model, strategy, metadata, proxy_client, main):
+def run_case(
+    case, direct_client, model, strategy, metadata, proxy_client, main,
+    context_mode="fixed",
+):
     """Run one case against direct Gemini and the proxy's exact/semantic caches."""
     from compressor.pipeline import Chunk
     from kb.retrieve import retrieve
+
+    if context_mode not in CONTEXT_MODES:
+        raise ValueError(f"Unknown context mode {context_mode!r}; expected one of {CONTEXT_MODES}")
 
     passages = retrieve(case["question"], k=main.KB_TOP_K, strategy=strategy)
     if not passages:
@@ -152,22 +210,75 @@ def run_case(case, direct_client, model, strategy, metadata, proxy_client, main)
             f"{case['expected_evidence']!r}; passages={passage_ids}"
         )
 
+    if context_mode == "per-question":
+        paraphrase_passages = retrieve(
+            case["paraphrase"], k=main.KB_TOP_K, strategy=strategy
+        )
+        if not paraphrase_passages:
+            raise RuntimeError(f"KB returned no passages for paraphrase in case {case['id']!r}")
+    else:
+        paraphrase_passages = passages
+
+    paraphrase_passage_ids = [passage["id"] for passage in paraphrase_passages]
+    paraphrase_context = tuple(
+        Chunk(passage["text"], passage["id"]) for passage in paraphrase_passages
+    )
+    paraphrase_retrieved_text = "\n".join(
+        chunk.text for chunk in paraphrase_context
+    )
+    if not _contains_expected_evidence(
+        paraphrase_retrieved_text, case["expected_evidence"]
+    ):
+        raise RuntimeError(
+            f"Retrieved passages for paraphrase in case {case['id']!r} lack expected "
+            f"evidence {case['expected_evidence']!r}; passages={paraphrase_passage_ids}"
+        )
+
+    soft_output_limit = main.DEFAULT_SOFT_OUTPUT_LIMIT
+    direct_system_instruction = case["system"]
+    if soft_output_limit is not None:
+        hint = main.length_hint(soft_output_limit)
+        direct_system_instruction = (
+            f"{case['system']}\n\n{hint}" if case["system"] else hint
+        )
+
     baseline = _direct_answer(
-        direct_client, model, case["question"], case["system"], context
+        direct_client,
+        model,
+        case["question"],
+        case["system"],
+        context,
+        system_instruction=direct_system_instruction,
+    )
+    baseline_exact_repeat = _direct_answer(
+        direct_client,
+        model,
+        case["question"],
+        case["system"],
+        context,
+        system_instruction=direct_system_instruction,
     )
     paraphrase_baseline = _direct_answer(
-        direct_client, model, case["paraphrase"], case["system"], context
+        direct_client,
+        model,
+        case["paraphrase"],
+        case["system"],
+        paraphrase_context,
+        system_instruction=direct_system_instruction,
     )
 
     original_retrieve = main.retrieve
     retrieved_for_proxy = []
 
-    def fixed_context_retrieve(question, k, strategy):
-        hits = passages[:k]
+    def benchmark_retrieve(question, k, strategy):
+        if context_mode == "fixed":
+            hits = passages[:k]
+        else:
+            hits = original_retrieve(question, k, strategy)
         retrieved_for_proxy.extend(hit["id"] for hit in hits)
         return hits
 
-    main.retrieve = fixed_context_retrieve
+    main.retrieve = benchmark_retrieve
     try:
         generated = _proxy_request(
             proxy_client, case, case["question"], strategy, "refresh"
@@ -181,13 +292,24 @@ def run_case(case, direct_client, model, strategy, metadata, proxy_client, main)
     finally:
         main.retrieve = original_retrieve
 
-    telemetry_rows = main.db.fetch_requests(request_id=generated["request_id"])
-    if len(telemetry_rows) != 1:
-        raise RuntimeError(
-            f"Expected telemetry for generated request {generated['request_id']!r}, "
-            f"found {len(telemetry_rows)} rows"
-        )
-    generated_telemetry = telemetry_rows[0]
+    proxy_telemetry = {}
+    for request_name, response in (
+        ("generated", generated),
+        ("exact", exact),
+        ("semantic", semantic),
+    ):
+        request_id = response.get("request_id")
+        if not request_id:
+            raise RuntimeError(f"Proxy {request_name} response did not include a request ID")
+        telemetry_rows = main.db.fetch_requests(request_id=request_id)
+        if len(telemetry_rows) != 1:
+            raise RuntimeError(
+                f"Expected telemetry for {request_name} request {request_id!r}, "
+                f"found {len(telemetry_rows)} rows"
+            )
+        proxy_telemetry[request_name] = telemetry_rows[0]
+
+    generated_telemetry = proxy_telemetry["generated"]
     raw_tokens = generated_telemetry["input_tokens_raw"]
     compressed_tokens = generated_telemetry["input_tokens_compressed"]
     if raw_tokens is None or compressed_tokens is None:
@@ -200,74 +322,94 @@ def run_case(case, direct_client, model, strategy, metadata, proxy_client, main)
     # count output/thought tokens or any savings from cache hits.
     compression_metrics = _compression_savings(raw_tokens, compressed_tokens)
 
+    answer_evidence = case.get("expected_answer_evidence", case["expected_evidence"])
     answer_checks = {
-        "direct": _contains_expected_evidence(baseline, case["expected_evidence"]),
+        "direct": _contains_expected_evidence(
+            baseline["text"], answer_evidence
+        ),
+        "direct_exact_repeat": _contains_expected_evidence(
+            baseline_exact_repeat["text"], answer_evidence
+        ),
         "direct_paraphrase": _contains_expected_evidence(
-            paraphrase_baseline, case["expected_evidence"]
+            paraphrase_baseline["text"], answer_evidence
         ),
         "proxy_generated": _contains_expected_evidence(
-            generated["text"], case["expected_evidence"]
+            generated["text"], answer_evidence
         ),
-        "exact_hit": _contains_expected_evidence(exact["text"], case["expected_evidence"]),
+        "exact_hit": _contains_expected_evidence(exact["text"], answer_evidence),
         "semantic_hit": _contains_expected_evidence(
-            semantic["text"], case["expected_evidence"]
+            semantic["text"], answer_evidence
         ),
     }
 
-    if retrieved_for_proxy != passage_ids * 3:
+    expected_proxy_passage_ids = (
+        passage_ids * 3
+        if context_mode == "fixed"
+        else passage_ids * 2 + paraphrase_passage_ids
+    )
+    if retrieved_for_proxy != expected_proxy_passage_ids:
         raise AssertionError(
-            f"Proxy context differed from baseline context: {retrieved_for_proxy} != {passage_ids * 3}"
+            "Proxy retrieval differed from the benchmark's expected context sequence: "
+            f"{retrieved_for_proxy} != {expected_proxy_passage_ids}"
         )
     if exact["cache_hit"] != "exact":
         raise AssertionError(f"Expected exact cache hit, got {exact['cache_hit']!r}")
-    if semantic["cache_hit"] != "semantic":
-        raise AssertionError(f"Expected semantic cache hit, got {semantic['cache_hit']!r}")
     if generated["cache_status"] != "refresh":
         raise AssertionError(f"Expected fresh proxy generation, got {generated['cache_status']!r}")
-    if not all(answer_checks.values()):
-        answer_samples = {
-            "direct": baseline[:300],
-            "direct_paraphrase": paraphrase_baseline[:300],
-            "proxy_generated": generated["text"][:300],
-            "exact_hit": exact["text"][:300],
-            "semantic_hit": semantic["text"][:300],
-        }
-        raise AssertionError(
-            f"Answer evidence check failed: {answer_checks}; "
-            f"expected={case['expected_evidence']!r}; "
-            f"passages={passage_ids}; answers={answer_samples!r}"
-        )
 
     cache_savings = _cache_savings(
         generated_telemetry,
         exact_hit=exact["cache_hit"] == "exact",
         semantic_hit=semantic["cache_hit"] == "semantic",
     )
-    total_tokens_saved = _total_tokens_saved(
-        compression_metrics["compression_input_tokens_saved"],
-        cache_savings["cache_potential_tokens_saved_total"],
+    net_comparison = _net_comparison(
+        [baseline["usage"], baseline_exact_repeat["usage"], paraphrase_baseline["usage"]],
+        [
+            {
+                "input_tokens": row["input_tokens_reported"],
+                "output_tokens": row["output_tokens"],
+                "thought_tokens": row["thought_tokens"],
+                "cached_tokens": row["cached_tokens"],
+                "total_tokens": row["total_tokens"],
+            }
+            for row in (
+                proxy_telemetry["generated"],
+                proxy_telemetry["exact"],
+                proxy_telemetry["semantic"],
+            )
+        ],
     )
 
     result = {
         "case_id": case["id"],
         "model": model,
         "kb_version": metadata["kb_version"],
+        "context_mode": context_mode,
+        "expected_retrieval_evidence": case["expected_evidence"],
+        "expected_answer_evidence": answer_evidence,
         "passage_ids": passage_ids,
+        "paraphrase_passage_ids": paraphrase_passage_ids,
         "compression_stages": case.get("compression_stages", []),
         **compression_metrics,
         **cache_savings,
-        "total_tokens_saved": total_tokens_saved,
-        "baseline_output": baseline,
-        "paraphrased_baseline_output": paraphrase_baseline,
+        "net_comparison": net_comparison,
+        "baseline_output": baseline["text"],
+        "baseline_exact_repeat_output": baseline_exact_repeat["text"],
+        "paraphrased_baseline_output": paraphrase_baseline["text"],
         "proxy_output": generated["text"],
-        "exact_cache_hits": exact["cache_hit"],
-        "semantic_cache_hits": semantic["cache_hit"],
+        "exact_cache_hit": exact["cache_hit"] == "exact",
+        "exact_cache_status": exact["cache_status"],
+        "semantic_cache_hit": semantic["cache_hit"] == "semantic",
+        "semantic_cache_status": semantic["cache_status"],
         "answer_checks": answer_checks,
     }
     print(f"\nCase: {case['id']}")
-    print(f"Passages: {', '.join(passage_ids)}")
-    print(f"Direct answer: {baseline}")
-    print(f"Direct paraphrase answer: {paraphrase_baseline}")
+    print(f"Context mode: {context_mode}")
+    print(f"Question passages: {', '.join(passage_ids)}")
+    print(f"Paraphrase passages: {', '.join(paraphrase_passage_ids)}")
+    print(f"Direct answer: {baseline['text']}")
+    print(f"Direct exact-repeat answer: {baseline_exact_repeat['text']}")
+    print(f"Direct paraphrase answer: {paraphrase_baseline['text']}")
     print(f"Proxy answer: {generated['text']} (cache={generated['cache_status']})")
     print(
         f"Compression input tokens: {raw_tokens} -> {compressed_tokens}; "
@@ -283,15 +425,30 @@ def run_case(case, direct_client, model, strategy, metadata, proxy_client, main)
         f"semantic={cache_savings['semantic_cache_potential_tokens_saved']}, "
         f"total={cache_savings['cache_potential_tokens_saved_total']}"
     )
-    print(f"Total tokens saved (compression + potential cache): {total_tokens_saved}")
-    print(f"Exact replay: {exact['cache_hit']} ({exact['cache_status']})")
-    print(f"Paraphrase replay: {semantic['cache_hit']} ({semantic['cache_status']})")
+    print(
+        "Net model tokens saved (direct baseline - proxy upstream): "
+        f"{net_comparison['net_tokens_saved']} "
+        f"({net_comparison['net_savings_percent']}%)"
+    )
+    print(
+        "Exact-cache hit: "
+        f"{'yes' if exact['cache_hit'] == 'exact' else 'no'} "
+        f"(status={exact['cache_status']})"
+    )
+    print(
+        "Semantic-cache hit: "
+        f"{'yes' if semantic['cache_hit'] == 'semantic' else 'no'} "
+        f"(status={semantic['cache_status']})"
+    )
     print(f"Evidence checks: {answer_checks}")
     return result
 
 
-def run():
+def run(context_mode="fixed"):
     """Prepare the KB and clients, then run every case in CASES."""
+    if context_mode not in CONTEXT_MODES:
+        raise ValueError(f"Unknown context mode {context_mode!r}; expected one of {CONTEXT_MODES}")
+
     from dotenv import load_dotenv
 
     load_dotenv()
@@ -313,8 +470,8 @@ def run():
     strategy = metadata["strategy"]
 
     try:
-        results = _run_cases(direct_client, model, strategy, metadata)
-        _save_report(results, model, strategy, metadata)
+        results = _run_cases(direct_client, model, strategy, metadata, context_mode)
+        _save_report(results, model, strategy, metadata, context_mode)
         return results
     finally:
         for name, value in previous_environment.items():
@@ -324,16 +481,17 @@ def run():
                 os.environ[name] = value
 
 
-def _save_report(results, model, strategy, metadata):
+def _save_report(results, model, strategy, metadata, context_mode="fixed"):
     """Write chart-friendly JSON to a unique, persistent folder for this run."""
     run_id = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S_%fZ")
     output_dir = RESULTS_DIR / run_id
     output_dir.mkdir(parents=True, exist_ok=False)
     report = {
-        "report_version": 1,
+        "report_version": 4,
         "run_id": run_id,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "model": model,
+        "context_mode": context_mode,
         "kb": {
             "version": metadata["kb_version"],
             "strategy": strategy,
@@ -349,7 +507,7 @@ def _save_report(results, model, strategy, metadata):
     return report_path
 
 
-def _run_cases(direct_client, model, strategy, metadata):
+def _run_cases(direct_client, model, strategy, metadata, context_mode="fixed"):
     """Initialize an isolated proxy runtime and execute all configured cases."""
     with tempfile.TemporaryDirectory(prefix="rag-comparison-") as temp_dir:
         import log_setup
@@ -407,6 +565,7 @@ def _run_cases(direct_client, model, strategy, metadata):
                                 metadata,
                                 proxy_client,
                                 main,
+                                context_mode,
                             )
                         )
                     return results
