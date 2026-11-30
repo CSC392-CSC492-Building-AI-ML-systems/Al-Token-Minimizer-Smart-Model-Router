@@ -5,6 +5,15 @@ semantic-cache checks for another question and its paraphrase.
 """
 
 CASES = (
+        {
+        "id": "code-heavy-json-endpoint",
+        "question": "Show a Python example of a FastAPI POST endpoint that accepts a JSON request body validated with a Pydantic item model.",
+        "paraphrase": "How do I define a Pydantic schema and use it to receive JSON data in a POST route?",
+        "expected_evidence": "class Item(BaseModel)",
+        "expected_answer_evidence": "BaseModel",
+        "system": "Answer with a concise Python code example using only the supplied context.",
+        "compression_stages": ["code"],
+    },
     {
         "id": "interactive-api-docs",
         "question": "Where do I find the interactive API documentation?",
