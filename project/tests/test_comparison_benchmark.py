@@ -1,0 +1,293 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from comparison_benchmark.cases import CASES
+import comparison_benchmark.run as benchmark_run
+from comparison_benchmark.run import (
+    _cache_savings,
+    _compression_savings,
+    _contains_expected_evidence,
+    _net_comparison,
+)
+
+
+@pytest.mark.parametrize(
+    ("raw", "compressed", "saved", "percent"),
+    [
+        (100, 75, 25, 25.0),
+        (100, 110, -10, -10.0),
+        (0, 0, 0, None),
+    ],
+)
+def test_compression_savings_reports_input_token_delta(raw, compressed, saved, percent):
+    result = _compression_savings(raw, compressed)
+
+    assert result["input_tokens_uncompressed"] == raw
+    assert result["input_tokens_compressed"] == compressed
+    assert result["compression_input_tokens_saved"] == saved
+    assert result["compression_input_savings_percent"] == percent
+
+
+def test_save_report_writes_run_metadata_and_cases(tmp_path, monkeypatch):
+    monkeypatch.setattr(benchmark_run, "RESULTS_DIR", tmp_path)
+    results = [{"case_id": "sample", "compression_input_tokens_saved": 12}]
+
+    report_path = benchmark_run._save_report(
+        results,
+        "gemini-test",
+        "semantic",
+        {"kb_version": "v1"},
+    )
+
+    assert report_path.parent.parent == tmp_path
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["report_version"] == 4
+    assert report["model"] == "gemini-test"
+    assert report["context_mode"] == "fixed"
+    assert report["kb"] == {"version": "v1", "strategy": "semantic"}
+    assert report["cases"] == results
+
+
+def test_case_ids_are_unique_and_expected_evidence_is_in_the_kb():
+    from kb.load import load_corpus
+
+    case_ids = [case["id"] for case in CASES]
+    corpus = "\n".join(page.text.casefold() for page in load_corpus())
+
+    assert len(case_ids) == len(set(case_ids))
+    for case in CASES:
+        evidence = case["expected_evidence"]
+        expected = (evidence,) if isinstance(evidence, str) else evidence
+        assert all(item.casefold() in corpus for item in expected), case["id"]
+
+
+@pytest.mark.parametrize("context_mode", ["fixed", "per-question"])
+@pytest.mark.parametrize(
+    ("answer_text", "answer_matches"),
+    [("answer proof", True), ("a correct paraphrase", False)],
+)
+def test_context_modes_record_paraphrase_context_and_allow_semantic_miss(
+    monkeypatch, context_mode, answer_text, answer_matches
+):
+    import kb.retrieve
+
+    retrieved_questions = []
+    direct_contexts = []
+    proxy_responses = iter(
+        [
+            {
+                "text": answer_text,
+                "request_id": "generated",
+                "cache_status": "refresh",
+            },
+            {
+                "text": answer_text,
+                "request_id": "exact",
+                "cache_status": "hit",
+                "cache_hit": "exact",
+            },
+            {
+                "text": answer_text,
+                "request_id": "semantic",
+                "cache_status": "miss",
+                "cache_hit": None,
+            },
+        ]
+    )
+    proxy_telemetry = {
+        "generated": {
+            "input_tokens_raw": 10,
+            "input_tokens_compressed": 8,
+            "input_tokens_reported": 8,
+            "output_tokens": 2,
+            "thought_tokens": 0,
+            "cached_tokens": 0,
+            "total_tokens": 10,
+        },
+        "exact": {
+            "input_tokens_reported": 0,
+            "output_tokens": 0,
+            "thought_tokens": 0,
+            "cached_tokens": 0,
+            "total_tokens": 0,
+        },
+        "semantic": {
+            "input_tokens_reported": 13,
+            "output_tokens": 2,
+            "thought_tokens": 0,
+            "cached_tokens": 0,
+            "total_tokens": 15,
+        },
+    }
+
+    def retrieve(question, k, strategy):
+        retrieved_questions.append(question)
+        return [{"id": question, "text": "retrieval proof; answer proof"}]
+
+    def direct_answer(client, model, question, system, context, system_instruction=None):
+        direct_contexts.append(
+            (question, tuple(chunk.source for chunk in context), system_instruction)
+        )
+        return {
+            "text": answer_text,
+            "usage": {
+                "input_tokens": 10,
+                "output_tokens": 2,
+                "thought_tokens": 0,
+                "cached_tokens": 0,
+                "total_tokens": 12,
+            },
+        }
+
+    monkeypatch.setattr(kb.retrieve, "retrieve", retrieve)
+    monkeypatch.setattr(
+        benchmark_run, "_direct_answer", direct_answer
+    )
+    main = SimpleNamespace(
+        KB_TOP_K=1,
+        DEFAULT_SOFT_OUTPUT_LIMIT=32,
+        length_hint=lambda limit: f"limit {limit}",
+        retrieve=retrieve,
+        db=SimpleNamespace(
+            fetch_requests=lambda request_id: [proxy_telemetry[request_id]]
+        ),
+    )
+
+    def proxy_request(client, case, question, strategy, cache_mode):
+        main.retrieve(question, main.KB_TOP_K, strategy)
+        return next(proxy_responses)
+
+    monkeypatch.setattr(benchmark_run, "_proxy_request", proxy_request)
+    case = {
+        "id": "sample",
+        "question": "original question",
+        "paraphrase": "similar question",
+        "expected_evidence": "retrieval proof",
+        "expected_answer_evidence": "answer proof",
+        "system": "Use context.",
+        "compression_stages": [],
+    }
+
+    result = benchmark_run.run_case(
+        case,
+        object(),
+        "model",
+        "semantic",
+        {"kb_version": "v1"},
+        object(),
+        main,
+        context_mode=context_mode,
+    )
+
+    if context_mode == "per-question":
+        assert retrieved_questions == [
+            "original question",
+            "similar question",
+            "original question",
+            "original question",
+            "similar question",
+        ]
+        paraphrase_source = "similar question"
+    else:
+        assert retrieved_questions == ["original question"]
+        paraphrase_source = "original question"
+    assert direct_contexts == [
+        ("original question", ("original question",), "Use context.\n\nlimit 32"),
+        ("original question", ("original question",), "Use context.\n\nlimit 32"),
+        ("similar question", (paraphrase_source,), "Use context.\n\nlimit 32"),
+    ]
+    assert result["passage_ids"] == ["original question"]
+    assert result["paraphrase_passage_ids"] == [paraphrase_source]
+    assert result["exact_cache_hit"] is True
+    assert result["semantic_cache_hit"] is False
+    assert result["semantic_cache_status"] == "miss"
+    assert result["context_mode"] == context_mode
+    assert result["expected_retrieval_evidence"] == "retrieval proof"
+    assert result["expected_answer_evidence"] == "answer proof"
+    assert all(result["answer_checks"].values()) is answer_matches
+    assert result["net_comparison"]["baseline_request_count"] == 3
+    assert result["net_comparison"]["proxy_request_count"] == 3
+    assert result["net_comparison"]["baseline_usage"]["total_tokens"] == 36
+    assert result["net_comparison"]["proxy_upstream_usage"]["total_tokens"] == 25
+    assert result["net_comparison"]["net_tokens_saved"] == 11
+    assert result["net_comparison"]["net_savings_percent"] == pytest.approx(11 / 36 * 100)
+
+
+def test_cache_savings_estimates_each_hit_from_reference_usage():
+    telemetry = {
+        "input_tokens_reported": 100,
+        "output_tokens": 20,
+        "thought_tokens": 10,
+        "total_tokens": 130,
+    }
+
+    result = _cache_savings(telemetry, exact_hit=True, semantic_hit=True)
+
+    assert result["exact_cache_potential_tokens_saved"] == 130
+    assert result["semantic_cache_potential_tokens_saved"] == 130
+    assert result["cache_potential_tokens_saved_total"] == 260
+    assert result["cache_savings_reference_usage"]["total_tokens"] == 130
+
+
+def test_cache_savings_is_unknown_if_reference_usage_is_missing():
+    telemetry = {
+        "input_tokens_reported": None,
+        "output_tokens": None,
+        "thought_tokens": None,
+        "total_tokens": None,
+    }
+
+    result = _cache_savings(telemetry, exact_hit=True, semantic_hit=True)
+
+    assert result["exact_cache_potential_tokens_saved"] is None
+    assert result["semantic_cache_potential_tokens_saved"] is None
+    assert result["cache_potential_tokens_saved_total"] is None
+
+
+def test_net_comparison_sums_matched_usage_and_reports_token_delta():
+    usage = {
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "thought_tokens": 0,
+        "cached_tokens": 0,
+        "total_tokens": 12,
+    }
+    cached = {**usage, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+
+    result = _net_comparison([usage, usage, usage], [usage, cached, usage])
+
+    assert result["baseline_usage"]["total_tokens"] == 36
+    assert result["proxy_upstream_usage"]["total_tokens"] == 24
+    assert result["tokens_saved_by_type"]["total_tokens"] == 12
+    assert result["net_tokens_saved"] == 12
+    assert result["net_savings_percent"] == pytest.approx(100 / 3)
+
+
+def test_net_comparison_keeps_savings_unknown_when_usage_is_missing():
+    complete = {
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "thought_tokens": 0,
+        "cached_tokens": 0,
+        "total_tokens": 12,
+    }
+    incomplete = {**complete, "total_tokens": None}
+
+    result = _net_comparison([complete, complete], [complete, incomplete])
+
+    assert result["net_tokens_saved"] is None
+    assert result["net_savings_percent"] is None
+
+
+@pytest.mark.parametrize(
+    ("answer", "evidence", "matches"),
+    [
+        ("Run `fastapi dev`; open /docs and /redoc.", ["fastapi dev", "/docs", "/redoc"], True),
+        ("Open /docs.", ["/docs", "/redoc"], False),
+        ("Open /DOCS.", "/docs", True),
+    ],
+)
+def test_expected_evidence_accepts_one_or_multiple_requirements(answer, evidence, matches):
+    assert _contains_expected_evidence(answer, evidence) is matches
