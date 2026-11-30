@@ -1,0 +1,6 @@
+# Streamlit settings for ui.py.
+# "minimal" hides the Deploy button and developer menu items: deploying only
+# the UI to Streamlit Community Cloud wouldn't work (the proxy runs locally)
+# and would make the cache and KB controls public.
+[client]
+toolbarMode = "minimal"
