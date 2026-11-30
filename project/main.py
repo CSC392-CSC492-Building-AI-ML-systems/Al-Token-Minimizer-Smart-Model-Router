@@ -475,3 +475,35 @@ def kb_search(q: str, k: Annotated[int, Query(ge=1, le=10)] = KB_TOP_K):
 def _schedule_rebuild(background):
     kb_manage.mark_pending()
     background.add_task(kb_manage.rebuild)
+
+
+@app.get("/cache")
+def list_cache():
+    return {
+        "enabled": response_cache.enabled,
+        "ttl_seconds": response_cache.ttl_seconds,
+        "max_entries": response_cache.max_entries,
+        "entries": [
+            {
+                "key": key,
+                "text": r.text,
+                "input_tokens_raw": r.input_tokens_raw,
+                "input_tokens_compressed": r.input_tokens_compressed,
+                "output_tokens": r.output_tokens,
+                "expires_in_seconds": round(left, 1),
+            }
+            for key, r, left in response_cache.entries()
+        ],
+        "semantic": {"enabled": SEMANTIC_CACHE_ENABLED},
+    }
+
+
+@app.delete("/cache/key/{key}")
+def delete_cache_key(key: str):
+    return {"deleted": response_cache.delete(key)}
+
+
+@app.delete("/cache")
+def clear_cache():
+    response_cache.clear()
+    return {"cleared": True}
