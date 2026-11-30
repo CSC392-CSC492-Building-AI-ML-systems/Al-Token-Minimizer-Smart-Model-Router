@@ -206,6 +206,8 @@ CASES = (
         "question": "My React app on another port can't call my API, what do I set up?",
         "paraphrase": "How do I configure CORS so my React frontend on another port can call the API?",
         "expected_evidence": "allow_origins",
+        # A one-sentence answer names the middleware, not its allow_origins argument
+        "expected_answer_evidence": "CORSMiddleware",
         "system": "Answer in one short sentence using only the supplied context.",
         "compression_stages": ["code"],
     },

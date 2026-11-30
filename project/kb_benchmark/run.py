@@ -195,11 +195,12 @@ def report_markdown(meta, summary, rows):
     for scenario, result in summary.items():
         for condition in CONDITIONS:
             s = result[condition]
+            passed = "-" if s["pass_rate"] is None else format(s["pass_rate"], ".0%")
             hit = s.get("retrieval_hit_rate")
+            hit = "-" if hit is None else format(hit, ".0%")
             lines.append(
                 f"| {scenario} | {condition} | {s['requests']} | {s['errors']} | "
-                f"{'-' if s['pass_rate'] is None else f'{s['pass_rate']:.0%}'} | "
-                f"{'-' if hit is None else f'{hit:.0%}'} | {_num(s['input_tokens_reported'])} | "
+                f"{passed} | {hit} | {_num(s['input_tokens_reported'])} | "
                 f"{_num(s['output_tokens'])} | {_num(s['thought_tokens'])} | {_num(s['total_tokens'])} | "
                 f"{_num(s['latency_ms'])} |"
             )
