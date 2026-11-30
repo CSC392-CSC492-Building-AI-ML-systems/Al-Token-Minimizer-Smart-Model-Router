@@ -31,9 +31,10 @@ def get_model():
     return _model
 
 
-def build_index(strategy=DEFAULT_STRATEGY, index_dir=INDEX_DIR):
-    """Save vectors to index.npy and chunk details to index.json, in index/<strategy>/."""
-    pages = load_corpus()
+def build_index(strategy=DEFAULT_STRATEGY, index_dir=INDEX_DIR, folders=None):
+    """Save vectors to index.npy and chunk details to index.json, in index/<strategy>/.
+    `folders` are the page folders, by default the KB's (see load_corpus)."""
+    pages = load_corpus(folders)
     chunker = CHUNKERS[strategy]()
     chunks = chunk_pages(pages, chunker)
     # normalized, so a dot product is the cosine similarity
