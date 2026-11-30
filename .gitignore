@@ -35,3 +35,6 @@ logs/
 .idea/
 .DS_Store
 Thumbs.db
+
+# kb.benchmark runs (telemetry db, answers and report)
+project/kb/results/
