@@ -63,6 +63,20 @@ def test_case_ids_are_unique_and_expected_evidence_is_in_the_kb():
         assert all(item.casefold() in corpus for item in expected), case["id"]
 
 
+def test_long_app_cases_put_the_question_before_compactable_code():
+    from compressor.code import compress_code_blocks
+    from comparison_benchmark.cases import LONG_APP
+
+    long_cases = [case for case in CASES if case["id"].startswith("long-app")]
+    assert len(long_cases) == 3
+    for case in long_cases:
+        for prompt in (case["question"], case["paraphrase"]):
+            # retrieval and the semantic cache only read the start of the prompt
+            assert prompt.index("?") < prompt.index("```python")
+            assert LONG_APP in prompt
+            assert len(compress_code_blocks(prompt)) < len(prompt)
+
+
 @pytest.mark.parametrize("context_mode", ["fixed", "per-question"])
 @pytest.mark.parametrize(
     ("answer_text", "answer_matches"),

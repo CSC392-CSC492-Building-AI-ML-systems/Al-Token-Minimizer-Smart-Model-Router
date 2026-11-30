@@ -46,6 +46,7 @@ from dotenv import load_dotenv
 
 from benchmark import cases as case_lib
 from benchmark.judge import judge
+from cache import semantic
 from compressor import pipeline as compression
 
 RESULTS_DIR = Path(__file__).parent / "results"
@@ -115,12 +116,33 @@ def run(args):
     return out
 
 
+def _clear_semantic_cache():
+    """Empty the run's semantic-cache index, if one was made. Without Redis
+    (or with the semantic cache off) there's nothing to clear."""
+    if semantic._cache is None:
+        return
+    try:
+        semantic._cache.clear()
+    except Exception as exc:  # e.g. Redis went away; the run's requests log it too
+        print(f"Could not clear the benchmark's semantic cache ({type(exc).__name__})")
+
+
+def _drop_semantic_cache():
+    """Delete the run's semantic-cache index and its entries from Redis."""
+    if semantic._cache is None:
+        return
+    try:
+        semantic._cache.delete()
+    except Exception as exc:
+        print(f"Could not delete the benchmark's semantic cache index ({type(exc).__name__})")
+
+
 @contextmanager
 def _isolated_runtime(out):
     """Keep benchmark telemetry and cache contents separate from other in-process work."""
     previous_db = os.environ.get("TELEMETRY_DB_PATH")
     os.environ["TELEMETRY_DB_PATH"] = str(out / "telemetry.db")
-    previous_cache = None
+    previous_cache = previous_semantic = None
     try:
         import db
         import main
@@ -134,10 +156,17 @@ def _isolated_runtime(out):
             max_entry_bytes=previous_cache.max_entry_bytes,
             enabled=previous_cache.enabled,
         )
+        # The semantic cache lives in Redis, outside this process: give the run
+        # its own index there, so it neither reads nor fills the real cache.
+        previous_semantic = (semantic.CACHE_NAME, semantic._cache)
+        semantic.CACHE_NAME, semantic._cache = f"benchmark_{out.name}", None
         db.init_db()
         with TestClient(main.app, raise_server_exceptions=False) as client:
             yield db, main, client
     finally:
+        if previous_semantic is not None:
+            _drop_semantic_cache()
+            semantic.CACHE_NAME, semantic._cache = previous_semantic
         if previous_cache is not None:
             main.response_cache.clear()
             main.response_cache = previous_cache
@@ -168,6 +197,7 @@ def _run_calls(out, args, modes, db, main, client):
         "cache_enabled": main.response_cache.enabled,
         "cache_max_entries": main.response_cache.max_entries,
         "cache_ttl_seconds": main.response_cache.ttl_seconds,
+        "semantic_cache_enabled": main.SEMANTIC_CACHE_ENABLED,
         "save_replies": save_replies,
         "judge_enabled": bool(api_key),
         "judge_threshold": args.threshold,
@@ -190,6 +220,7 @@ def _run_calls(out, args, modes, db, main, client):
         for done, (mode, repeat, case, name) in enumerate(jobs, start=1):
             if mode != previous_mode:
                 main.response_cache.clear()
+                _clear_semantic_cache()  # so warm starts empty in both caches
                 seen.clear()
                 previous_mode = mode
             # Presets and explicit labels resolving to the same stage order

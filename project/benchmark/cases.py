@@ -12,6 +12,9 @@ Tests, by what compression could break:
     code_bug_paginate        Commented code    (same, another function)
     code_bug_days_in_booking Commented code    (same, another function)
     js_parse_config          Commented code    say what a heavily commented JS function returns
+    long_order_pricing       Long code         fix a > / >= bug in a ~230 line Python module, unit tests
+    long_room_booking        Long code         fix an interval-overlap bug in a ~150 line module
+    long_js_checkout         Long code         say what a ~170 line JS checkout module returns
     verbose_json             Verbose system    a JSON-only rule buried in ~600 words of boilerplate
     verbose_bullets          Verbose system    "at most 3 bullet points" among repeated instructions
     control_short            Control           short prompt, nothing to compress
@@ -32,6 +35,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+from benchmark import long_code
 
 
 @dataclass(frozen=True)
@@ -82,12 +87,14 @@ def _check_number(expected, tolerance):
 
 
 _FENCE = re.compile(r"^```[a-zA-Z]*\s*\n(.*?)\n?```$", re.DOTALL)
+_INLINE_CODE = re.compile(r"^`([^`]+)`$", re.DOTALL)  # a whole reply in single backticks
 
 
 def strip_fence(text):
-    """The inside of a reply that is one ``` code block, else the reply. Also says if it was fenced."""
+    """The inside of a reply that is one ``` code block or one `inline code` span, else
+    the reply. Also says if it was fenced."""
     text = text.strip()
-    match = _FENCE.match(text)
+    match = _FENCE.match(text) or _INLINE_CODE.match(text)
     return (match.group(1).strip(), True) if match else (text, False)
 
 
@@ -652,6 +659,67 @@ module.exports = {{ parseConfig, DEFAULTS }};
     )
 
 
+# ---------------------------------------------------------------- long code
+
+def long_code_bug(module):
+    """Fix one function in a long module. Only the function comes back; the check
+    runs the original module, then the reply's code, so the reply's definition
+    replaces the buggy one before the unit tests run."""
+    function = module["function"]
+    question = (
+        f"The function `{function}` in the module below has a bug: it doesn't do what its "
+        "docstring says. Find and fix it. Reply with only the corrected `"
+        f"{function}` function in a single ```python code block, not the whole module."
+    )
+
+    def check(reply):
+        blocks = _CODE_BLOCK.findall(reply)
+        code = next((b for b in blocks if f"def {function}" in b), None)
+        if code is None:
+            return False, f"no code block defining {function}"
+        return run_unit_tests(module["source"] + "\n\n" + code, module["tests"])
+
+    old, new = module["fixed_line"]
+    return Case(
+        name=f"long_{module['name']}",
+        category="Long code",
+        prompt=f"{question}\n\n```python\n{module['source']}```",
+        system=None,
+        question=question,
+        expected=f"change `{old}` to `{new}`",
+        check=check,
+        judge=False,  # the unit tests decide
+    )
+
+
+def long_js_checkout():
+    module, expected = long_code.js_cart_module()
+    question = (
+        "What does computeTotal(SAMPLE_CART) return? "
+        "Reply with only the returned object, as JSON."
+    )
+
+    def check(reply):
+        try:
+            given = find_json(reply)
+        except ValueError as exc:
+            return False, str(exc)
+        if given == expected:
+            return True, "exact object"
+        return False, f"got {json.dumps(given)[:200]}"
+
+    return Case(
+        name="long_js_checkout",
+        category="Long code",
+        prompt=f"Here is a JavaScript module:\n\n```js\n{module}```\n\n{question}",
+        system=None,
+        question=question,
+        expected=json.dumps(expected),
+        check=check,
+        judge=True,
+    )
+
+
 # ---------------------------------------------------------------- verbose system prompts
 
 # About 600 words of the kind of boilerplate real system prompts accumulate.
@@ -704,7 +772,9 @@ def verbose_json():
         if set(value) != {"answer", "confidence"}:
             return False, "unexpected JSON keys"
         confidence = value["confidence"]
-        if not isinstance(value["answer"], str) or value["answer"].casefold() != "canberra":
+        # The rule is about the format; a sentence like "Canberra is the capital
+        # of Australia." is a correct answer as long as it names Canberra.
+        if not isinstance(value["answer"], str) or "canberra" not in value["answer"].casefold():
             return False, "incorrect capital"
         if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
             return False, "confidence must be a number between 0 and 1"
@@ -927,6 +997,8 @@ TESTS = {
         products_html(),
         *(code_bug(function) for function in BUGGY_FUNCTIONS),
         js_parse_config(),
+        *(long_code_bug(module) for module in long_code.LONG_PY_MODULES),
+        long_js_checkout(),
         verbose_json(),
         verbose_bullets(),
         control_short(),

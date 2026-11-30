@@ -17,7 +17,7 @@ os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs o
 
 import db  # noqa: E402
 import main  # noqa: E402
-from benchmark import cases, run  # noqa: E402
+from benchmark import cases, long_code, run  # noqa: E402
 from tests.test_post_ask import RateLimited, ok_reply  # noqa: E402
 
 # a call can also get a system prompt from the soft limit's hint, so the fakes
@@ -84,6 +84,31 @@ def test_buggy_function_fails_and_fixed_one_passes(function):
     old, new = function["fixed_line"]
     assert not cases.run_unit_tests(function["buggy"], function["tests"])[0]
     assert cases.run_unit_tests(function["buggy"].replace(old, new), function["tests"])[0]
+
+
+@pytest.mark.parametrize("module", long_code.LONG_PY_MODULES, ids=lambda m: m["name"])
+def test_long_module_bug_fails_and_fixed_function_alone_passes(module):
+    old, new = module["fixed_line"]
+    assert module["source"].count(old) == 1
+    assert not cases.run_unit_tests(module["source"], module["tests"])[0]
+    # the reply only sends the function back; it's run after the original module
+    fixed = module["source"].replace(old, new)
+    start = fixed.index(f"def {module['function']}(")
+    function = fixed[start:fixed.index("\n\n\n", start)]
+    case = cases.TESTS[f"long_{module['name']}"]
+    assert case.check(f"Fixed:\n```python\n{function}\n```")[0]
+    buggy_function = module["source"][start:module["source"].index("\n\n\n", start)]
+    assert not case.check(f"```python\n{buggy_function}\n```")[0]
+    assert not case.check(f"Use `{new}` instead.")[0]
+
+
+@pytest.mark.parametrize("name", ["long_order_pricing", "long_room_booking", "long_js_checkout"])
+def test_long_code_is_long_and_compaction_applies(name):
+    from compressor.code import compress_code_blocks
+
+    prompt = cases.TESTS[name].prompt
+    assert prompt.count("\n") >= 150
+    assert len(compress_code_blocks(prompt)) < len(prompt)  # parsed, so the stage rewrote it
 
 
 def test_code_bug_check_reads_the_code_block():
@@ -330,6 +355,57 @@ def test_benchmark_restores_existing_database_and_cache_even_on_failure(monkeypa
     assert main.response_cache is previous_cache
     assert main.response_cache.get("existing").text == "keep this"
     assert os.environ["TELEMETRY_DB_PATH"] == previous_db
+
+
+class FakeSemanticCache:
+    def __init__(self):
+        self.cleared = 0
+        self.deleted = False
+
+    def clear(self):
+        self.cleared += 1
+
+    def delete(self):
+        self.deleted = True
+
+
+def test_benchmark_uses_its_own_semantic_cache_and_empties_it_per_phase(monkeypatch, tmp_path):
+    from cache import semantic
+
+    monkeypatch.setattr(semantic, "CACHE_NAME", "semantic_cache")
+    real_cache = object()
+    monkeypatch.setattr(semantic, "_cache", real_cache)
+    run_cache = FakeSemanticCache()
+    names_seen = []
+
+    def lookup(prompt, model, settings=""):
+        names_seen.append(semantic.CACHE_NAME)
+        assert semantic._cache in (None, run_cache)  # never the real cache
+        semantic._cache = run_cache  # as if the lookup made the run's cache
+        return None
+
+    def store(prompt, model, settings, answer):
+        lookup(prompt, model, settings)  # the same checks; storing makes the cache too
+
+    monkeypatch.setattr(main, "SEMANTIC_CACHE_ENABLED", True)
+    monkeypatch.setattr(semantic, "lookup", lookup)
+    monkeypatch.setattr(semantic, "store", store)
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: ok_reply("42"))
+    out = run.run(run_args(tmp_path, tests=["cache_original"], cache_modes=["off", "cold", "warm"], repeats=1))
+    assert set(names_seen) == {f"benchmark_{out.name}"}
+    # cold (refresh) stores into the run's cache; entering warm empties it, so
+    # warm's lookup can't find cold's answer
+    assert run_cache.cleared == 1
+    assert run_cache.deleted  # the run's index is removed afterwards
+    assert (semantic.CACHE_NAME, semantic._cache) == ("semantic_cache", real_cache)
+
+
+def test_check_fixes_accept_correct_answers_in_other_forms():
+    assert cases.TESTS["verbose_json"].check(
+        '{"answer": "Canberra is the capital of Australia.", "confidence": 1.0}')[0]
+    assert cases.TESTS["js_newline_semantics"].check('`[true, "first  row\\n    second row"]`')[0]
+    assert cases.strip_fence("`42`") == ("42", True)
+    assert cases.strip_fence("use `x` and `y`") == ("use `x` and `y`", False)
 
 
 def test_benchmark_default_does_not_persist_answers_or_check_diagnostics(monkeypatch, tmp_path):

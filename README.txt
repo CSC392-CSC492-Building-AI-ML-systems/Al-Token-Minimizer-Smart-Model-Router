@@ -220,6 +220,14 @@ Redis has to be running, see REDIS (DOCKER) below. To see what's in the cache:
     uv run python -m cache.semantic check "your question"      (closest entries and how close they are)
     uv run python -m cache.semantic clear                      (delete everything, asks first)
 
+To check the distance threshold, cache.evaluate embeds 20 reworded questions
+(should hit) and 20 look-alike questions that need a different answer (should
+not hit, e.g. optional vs required) and reports the hit and false hit rates.
+It needs the embedding model but not Redis or Gemini:
+
+    uv run python -m cache.evaluate            (at the configured threshold)
+    uv run python -m cache.evaluate --sweep    (a range of thresholds)
+
 Redis keeps everything in memory only, nothing is written to disk. Restarting
 the server keeps the cache (Redis runs separately); restarting the Redis
 container or the computer empties it.
@@ -287,11 +295,12 @@ BENCHMARK WORKLOAD AND CACHE EVALUATION (CSC-22)
 
 --stages and --pipelines select combinations; both accept stage labels and presets.
 
-The deterministic workload has 19 cases covering JSON/HTML, Python bugs,
-JavaScript behavior, literal/comment preservation, strict output formats,
-concise answers, exact duplicates, changed prompts, and changed system rules.
-Default: 19 cases x 3 repeats = 57 proxy requests before retries. The full
-comparison above makes 456 proxy requests before retries. Running the benchmark
+The deterministic workload has 22 cases covering JSON/HTML, Python bugs,
+long (150-230 line) Python and JavaScript files, JavaScript behavior,
+literal/comment preservation, strict output formats, concise answers, exact
+duplicates, changed prompts, and changed system rules.
+Default: 22 cases x 3 repeats = 66 proxy requests before retries. The full
+comparison above makes 528 proxy requests before retries. Running the benchmark
 uses the real configured Gemini API and can incur usage. Tests use mocked calls.
 
 Cache phases are reported separately: off bypasses the cache; cold refreshes
