@@ -323,24 +323,6 @@ original run. Without --no-judge, failed eligible checks may send the question,
 expected answer, and reply to Jev via OpenRouter when OPEN_ROUTER_KEY is set.
 The run metadata records settings and pipeline fingerprints for reproducibility.
 
-KB VS PASTE BENCHMARK
-
-What uploading pages to the knowledge base saves compared with pasting them
-into every prompt, and what it costs in correctness. A shipped KB starts
-empty, so each scenario's KB holds only the pages "uploaded" in it (1 page or
-2 pages, see kb_benchmark/cases.py), built in memory; the built-in index is not
-used. Each of 10 questions about those pages is sent twice through POST /ask:
-once with the full pages pasted before it, once with only the question and the
-top 3 chunks from the scenario's KB. Same system prompt, no compression, no
-cache. The report gives pass rate, tokens, latency, how often retrieval found
-the chunk with the answer, and the questions the KB got wrong where pasting
-got them right.
-
-    uv run --frozen python -m kb_benchmark                  (both scenarios, 2 repeats, 60 requests)
-    uv run --frozen python -m kb_benchmark --scenarios 1-page --repeats 1
-
-Results go to kb_benchmark/results/<run>/ (gitignored). Uses the real Gemini API.
-
 VALIDATION
 
     uv run --frozen pytest -q
