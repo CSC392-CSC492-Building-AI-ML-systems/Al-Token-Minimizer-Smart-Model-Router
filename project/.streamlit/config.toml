@@ -4,3 +4,10 @@
 # and would make the cache and KB controls public.
 [client]
 toolbarMode = "minimal"
+
+# Only this computer can open the UI, as with the API under fastapi dev. Unset,
+# Streamlit listens on every network interface, and anyone on the network could
+# use the proxy through the UI: prompts on your Gemini key, the cached answers
+# and the KB pages.
+[server]
+address = "127.0.0.1"

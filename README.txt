@@ -370,3 +370,5 @@ UI
     uv run streamlit run ui.py
 
 Requires streamlit. Includes options to enable and disable functions for privacy and speed. 
+It opens at http://127.0.0.1:8501 and, like the API, accepts connections from this
+computer only (server.address in .streamlit/config.toml).
