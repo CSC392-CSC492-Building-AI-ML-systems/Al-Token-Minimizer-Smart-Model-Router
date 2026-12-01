@@ -178,7 +178,8 @@ def report(summary):
     lines = [f"{'average':<16}" + "".join(f"{mode:>10}" for mode in modes)]
     for column in ("input_tokens", "output_tokens", "thought_tokens", "total_tokens", "latency_ms"):
         values = (summary[mode][column] for mode in modes)
-        lines.append(f"{column:<16}" + "".join(f"{value or 0:>10.0f}" for value in values))
+        # None: no request succeeded (0 would look like the cheapest mode), or Gemini didn't report it
+        lines.append(f"{column:<16}" + "".join("-".rjust(10) if value is None else f"{value:>10.0f}" for value in values))
     lines.append(f"{'correct':<16}" + "".join(
         f"{summary[mode]['correct']:>7}/{summary[mode]['requests'] - summary[mode]['failed']:<2}" for mode in modes
     ))

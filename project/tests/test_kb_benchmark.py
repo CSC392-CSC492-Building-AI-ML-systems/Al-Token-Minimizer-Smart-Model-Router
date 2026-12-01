@@ -38,3 +38,23 @@ def test_summary_averages_only_successful_requests():
     assert summary["chunks"]["total_tokens"] == 15
     assert summary["chunks"]["correct"] == 0
     assert "none" not in summary
+
+
+def test_the_report_has_no_averages_for_a_mode_whose_requests_all_failed():
+    # 0 tokens would make it look like the cheapest mode
+    ok = {"mode": "chunks", "status": "ok", "correct": True, "input_tokens": 100, "output_tokens": 10,
+          "thought_tokens": None, "total_tokens": 110, "latency_ms": 900.0}
+    failed = {"mode": "whole", "status": "upstream_error", "correct": False, "input_tokens": None,
+              "output_tokens": None, "thought_tokens": None, "total_tokens": None, "latency_ms": 30000.0}
+    lines = benchmark.report(benchmark.summarize([ok, failed, failed], ("chunks", "whole"))).splitlines()
+
+    table = {line.split()[0]: line.split()[1:] for line in lines[1:6]}
+    assert table == {
+        "input_tokens": ["100", "-"],
+        "output_tokens": ["10", "-"],
+        "thought_tokens": ["-", "-"],  # Gemini didn't report any
+        "total_tokens": ["110", "-"],
+        "latency_ms": ["900", "-"],
+    }
+    assert lines[6].split() == ["correct", "1/1", "0/0"]
+    assert lines[7] == "failed requests: {'whole': 2}"
