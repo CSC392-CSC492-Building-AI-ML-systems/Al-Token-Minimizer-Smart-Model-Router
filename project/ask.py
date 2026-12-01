@@ -42,9 +42,16 @@ def cli(argv=None):
         request = Request(f"{BASE}/telemetry/summary", headers={"Accept": "application/json"})
         timeout = 10
     else:
-        # Preserve stdin whitespace, which can be significant in source code and
-        # is part of the exact-match cache identity.
-        prompt = " ".join(args.prompt) if args.prompt else sys.stdin.read()
+        try:
+            # Preserve stdin whitespace, which can be significant in source code and
+            # is part of the exact-match cache identity.
+            prompt = " ".join(args.prompt) if args.prompt else sys.stdin.read()
+            # Bytes the terminal's encoding can't read fail to decode, or in a C locale
+            # come in as half surrogate pairs, which the proxy refuses
+            for text in (prompt, args.system or ""):
+                text.encode("utf-8")
+        except UnicodeError:
+            parser.error("the prompt isn't text in this terminal's encoding (save the file as UTF-8)")
         if not prompt.strip():
             parser.error("No prompt given.")
         body = {"prompt": prompt, "cache": args.cache}
@@ -80,7 +87,12 @@ def cli(argv=None):
     except (json.JSONDecodeError, UnicodeDecodeError):
         print("Request failed: proxy returned invalid JSON.", file=sys.stderr)
         return 1
-    print(json.dumps(result, indent=2, ensure_ascii=False))
+    try:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    except UnicodeEncodeError:
+        # e.g. Windows writes a redirected stdout in cp1252, which has no emoji.
+        # The \u escapes are the same JSON.
+        print(json.dumps(result, indent=2))
     return 0
 
 

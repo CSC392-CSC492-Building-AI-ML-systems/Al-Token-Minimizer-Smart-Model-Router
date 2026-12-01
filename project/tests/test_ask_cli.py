@@ -118,6 +118,35 @@ def test_empty_prompt_fails_before_network(transport, monkeypatch):
     assert transport == []
 
 
+@pytest.mark.parametrize("errors", ["strict", "surrogateescape"])  # a UTF-8 terminal, a C locale
+def test_stdin_that_isnt_text_fails_before_network(transport, monkeypatch, capsys, errors):
+    latin1 = io.BytesIO("café\n".encode("latin-1"))
+    monkeypatch.setattr(ask.sys, "stdin", io.TextIOWrapper(latin1, encoding="utf-8", errors=errors))
+    with pytest.raises(SystemExit) as exc:
+        ask.cli([])
+    assert exc.value.code == 2
+    assert transport == []
+    assert "save the file as UTF-8" in capsys.readouterr().err
+
+
+def test_an_argument_that_isnt_text_fails_before_network(transport):
+    with pytest.raises(SystemExit) as exc:
+        ask.cli(["caf\udce9"])  # what a C locale makes of a Latin-1 byte on the command line
+    assert exc.value.code == 2
+    assert transport == []
+
+
+def test_an_answer_the_terminal_cant_encode_is_printed_escaped(monkeypatch):
+    answer = {"text": "café → ☕", "request_id": "id", "cache_status": "miss"}
+    monkeypatch.setattr(ask, "urlopen", lambda request, timeout: io.BytesIO(json.dumps(answer).encode()))
+    stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")  # Windows, redirected to a file
+    monkeypatch.setattr(ask.sys, "stdout", stdout)
+
+    assert ask.cli(["Hello"]) == 0
+    stdout.flush()
+    assert json.loads(stdout.buffer.getvalue().decode("cp1252")) == answer
+
+
 @pytest.mark.parametrize("error", [
     HTTPError("http://localhost/ask", 429, "private prompt", {}, io.BytesIO(b"private answer")),
     URLError("private prompt / private answer"),
