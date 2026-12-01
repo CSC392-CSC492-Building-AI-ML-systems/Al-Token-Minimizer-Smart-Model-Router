@@ -471,6 +471,61 @@ def test_real_sdk_token_count_reply_it_cant_read(monkeypatch, client, reply):
     assert sent == []
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx.Response(200, text='{"totalTokens": ' + "1" * 5000 + "}", headers={"content-type": "application/json"}),
+        httpx.Response(503, text='{"error": {"code": ' + "5" * 5000 + "}}", headers={"content-type": "application/json"}),
+        httpx.Response(
+            503, content="<html>Servicio no disponible, caf\xe9</html>".encode("latin-1"),
+            headers={"content-type": "text/html; charset=iso-8859-1"},
+        ),
+    ],
+    ids=["count-too-long", "error-code-too-long", "error-page-not-utf-8"],
+)
+def test_real_sdk_token_count_reply_it_cant_read_or_tell_the_code_of(monkeypatch, client, reply):
+    # json.loads refuses a number of over 4300 digits, and an error reply that isn't
+    # UTF-8, with plain ValueErrors that don't say what the HTTP code was. The same
+    # replies to interactions.create are upstream errors too
+    sent = []
+
+    def handler(request):
+        if request.url.path.endswith(":countTokens"):
+            return reply
+        sent.append(request)
+        return httpx.Response(200, json=real_body())
+
+    fake_gemini_http_like_main(monkeypatch, handler)
+    response = client.post("/ask", json={"prompt": "hello"})
+    [row] = db.fetch_requests()
+
+    assert response.status_code == 502
+    assert response.json()["detail"]["status"] == db.STATUS_UPSTREAM_ERROR
+    assert row["status"] == db.STATUS_UPSTREAM_ERROR
+    assert row["http_status"] is None
+    assert row["error_message"] is None
+    assert sent == []
+
+
+def test_real_sdk_token_count_that_fails_before_sending_is_ours(monkeypatch, client):
+    # the SDK refuses some model names with a ValueError too, before anything is sent
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        return httpx.Response(200, json={"totalTokens": 3})
+
+    fake_gemini_http_like_main(monkeypatch, handler)
+    monkeypatch.setattr(main.model_package.tokenizer, "model", "gemini-3.5-flash?alt=sse")
+    response = client.post("/ask", json={"prompt": "hello"})
+    [row] = db.fetch_requests()
+
+    assert response.status_code == 500
+    assert row["status"] == db.STATUS_INTERNAL_ERROR
+    assert row["error_type"] == "ValueError"
+    assert sent == []
+
+
 @pytest.mark.parametrize("call", [":countTokens", "/interactions"])
 @pytest.mark.parametrize("reply", ["corrupt-gzip", "redirect-loop"])
 def test_real_sdk_reply_that_doesnt_get_through_is_a_connection_error(monkeypatch, client, call, reply):

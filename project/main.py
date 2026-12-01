@@ -116,9 +116,9 @@ MODEL = _model()
 
 
 class _TokenCounter(GeminiTokenCounter):
-    """GeminiTokenCounter, but a 200 reply with no count in it (e.g. a page from a
-    proxy in between) fails as Gemini's error, like the same reply to
-    interactions.create does, not as ours."""
+    """GeminiTokenCounter, but a reply it can't read (e.g. a page from a proxy in
+    between, or a 200 with no count in it) fails as Gemini's error, like the same
+    reply to interactions.create does, not as ours."""
 
     def count(self, text):
         try:
@@ -129,9 +129,19 @@ class _TokenCounter(GeminiTokenCounter):
             # Its reading code breaks on a reply of another shape, e.g. a bare 5 or
             # true, or a count inside an object. We only give it a str, which it
             # always sends, so these come from the reply.
+            raise UnreadableReply("the token count reply can't be read", status_code=200) from exc
+        except ValueError as exc:
+            # json.loads refuses a number of over 4300 digits with a plain ValueError
+            # ("Exceeds the limit ... for integer string conversion"), and an error
+            # reply that isn't UTF-8 with a UnicodeDecodeError, which the SDK doesn't
+            # catch either. Neither says what the HTTP code was. The SDK's other
+            # ValueErrors come before sending, e.g. for a model name it won't take,
+            # so those are ours.
+            if not (isinstance(exc, UnicodeDecodeError) or "integer string conversion" in str(exc)):
+                raise
             raise UnreadableReply("the token count reply can't be read") from exc
         if not isinstance(tokens, int):  # e.g. an empty reply, which it reads as {}
-            raise UnreadableReply("the token count reply has no count")
+            raise UnreadableReply("the token count reply has no count", status_code=200)
         return tokens
 
 

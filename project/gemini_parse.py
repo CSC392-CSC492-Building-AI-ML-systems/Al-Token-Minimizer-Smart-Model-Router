@@ -3,7 +3,7 @@
 fill_from_interaction: for a reply that came back.
 fill_from_error: for a call that raised.
 reply_text: the answer to send back to the user.
-UnreadableReply: raised for a 200 reply that couldn't be read.
+UnreadableReply: raised for a reply that couldn't be read.
 
 Neither fill_ touches the database. main.py calls one of them, then saves the record.
 Field names are from a real gemini-3.5-flash reply: interaction.status / id /
@@ -28,11 +28,14 @@ MAX_ERROR_MESSAGE = 300  # keep error text short, and it shouldn't carry the pro
 
 
 class UnreadableReply(Exception):
-    """Gemini answered 200 with something that couldn't be read, e.g. a page from
-    a proxy in between. fill_from_error saves it as an upstream_error, like the
-    SDK's own error for such a reply to interactions.create."""
+    """Gemini answered with something that couldn't be read, e.g. a page from a
+    proxy in between. fill_from_error saves it as an upstream_error, like the
+    SDK's own error for such a reply to interactions.create, with status_code
+    as its HTTP code (None when it isn't known)."""
 
-    status_code = 200
+    def __init__(self, message, status_code=None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def _short(text):
@@ -108,9 +111,10 @@ def fill_from_error(record, exc):
         names & {"APIConnectionError", "NoResponseError"}
     ):
         record.status = db.STATUS_CONNECTION_ERROR
-    elif isinstance(status_code, int):
-        # the SDK's HTTP errors (4xx / 5xx, including 429), or a 2xx reply it
-        # couldn't read (UnreadableReply for a token count)
+    elif isinstance(status_code, int) or isinstance(exc, UnreadableReply):
+        # the SDK's HTTP errors (4xx / 5xx, including 429), or a reply it couldn't
+        # read (UnreadableReply for a token count: a 200, or no code when the
+        # error reading it doesn't say what the code was)
         record.status = db.STATUS_UPSTREAM_ERROR
         record.http_status = status_code
         # its message has the whole response body in it, which for a 2xx is the

@@ -74,7 +74,7 @@ COLUMNS = {
     # outcome
     "status": "TEXT NOT NULL CHECK (status IN (%s))"
     % ", ".join(f"'{s}'" for s in STATUSES),
-    "http_status": "INTEGER",  # HTTP code for upstream_error (2xx if the body couldn't be read), else NULL
+    "http_status": "INTEGER",  # HTTP code for upstream_error (2xx if the body couldn't be read, NULL if not known), else NULL
     "error_type": "TEXT",  # exception class, or Gemini's raw status for not_completed
     "error_message": "TEXT",  # legacy field; /ask leaves free-form messages unset for privacy
     "cost_usd": "REAL",  # NULL if the model has no price
