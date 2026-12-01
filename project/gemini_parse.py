@@ -7,9 +7,13 @@ UnreadableReply: raised for a 200 reply that couldn't be read.
 
 Neither fill_ touches the database. main.py calls one of them, then saves the record.
 Field names are from a real gemini-3.5-flash reply: interaction.status / id /
-model / errors, and interaction.usage.total_input_tokens / total_output_tokens /
+errors, and interaction.usage.total_input_tokens / total_output_tokens /
 total_thought_tokens / total_cached_tokens / total_tokens. Any of them can be
 missing, so everything is read with _get and left None if it isn't there.
+record.model stays the model the request was sent to (main.MODEL). The reply's
+interaction.model can name another, e.g. the version behind it, and a cache hit
+or a failure only has the first, so all of a model's new rows are under one name
+(rows saved by earlier versions keep the name their reply gave).
 When a reply doesn't match the SDK's schema (e.g. it has no status, or a token
 count isn't a number), create() hands back a plain dict instead, which _get
 reads too.
@@ -64,7 +68,6 @@ def fill_from_interaction(record, interaction):
     interaction_id = _get(interaction, "id")
     # a dict reply can have anything here too, and a list or dict id couldn't be saved at all
     record.interaction_id = interaction_id if isinstance(interaction_id, str) and interaction_id else None
-    record.model = str(_get(interaction, "model") or record.model)
     record.input_tokens_reported = _int_or_none(_get(usage, "total_input_tokens"))
     record.output_tokens = _int_or_none(_get(usage, "total_output_tokens"))
     record.thought_tokens = _int_or_none(_get(usage, "total_thought_tokens"))

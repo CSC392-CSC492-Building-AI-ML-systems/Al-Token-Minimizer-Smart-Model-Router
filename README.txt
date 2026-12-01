@@ -329,6 +329,12 @@ TELEMETRY AND PRIVACY
 The same summary is at GET /telemetry/summary. Both support model, status, since
 (inclusive), and until (exclusive) filters, and read the times the same way, as
 ISO 8601 (e.g. 2026-10-08 or 2026-10-08T14:30). Naive dates are interpreted as UTC.
+A row's model is the GEMINI_MODEL the request was sent to, also for cache hits
+and failures, not the version Gemini's reply names. Earlier versions saved the
+reply's name in rows Gemini answered (e.g. gemini-3.6-flash for gemini-3.5-flash
+requests). Those rows are not rewritten, as a row doesn't say which model it was
+sent to, so filtering on GEMINI_MODEL leaves them out: on an older database,
+read the summary without a model filter.
 Startup and the summary CLI migrate existing databases without deleting rows.
 Cache summaries count each status and calculate hit rate over hits plus misses;
 off, disabled, and explicit refresh requests do not count as lookups.

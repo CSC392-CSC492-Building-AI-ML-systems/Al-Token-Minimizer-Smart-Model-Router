@@ -25,6 +25,7 @@ from google.genai import types  # noqa: E402
 
 import db  # noqa: E402
 import main  # noqa: E402
+from response_cache import ResponseCache  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -87,7 +88,7 @@ def test_good_reply_saves_a_full_row(monkeypatch, client):
     assert response.json() == {"text": "Hi, nice to meet you."}
     assert row["status"] == db.STATUS_OK
     assert row["endpoint"] == "/ask"
-    assert row["model"] == "gemini-3.5-flash"
+    assert row["model"] == main.MODEL
     assert row["interaction_id"] == "v1_abc"
     assert row["input_tokens_reported"] == 7
     assert row["output_tokens"] == 7
@@ -214,6 +215,33 @@ def test_real_sdk_good_reply(monkeypatch, client):
     assert row["status"] == db.STATUS_OK
     assert row["interaction_id"] == "v1_abc"
     assert row["total_tokens"] == 401
+
+
+def test_real_sdk_rows_keep_the_model_the_request_was_sent_to(monkeypatch, client):
+    # A reply can name another model than the one asked for, e.g. the version
+    # behind it. Rows for cache hits and failures only have the one asked for,
+    # so the same requests were split under two names, and filtering by
+    # GEMINI_MODEL left out every answer Gemini wrote.
+    monkeypatch.setattr(main, "response_cache", ResponseCache())
+    error = {"error": {"code": 503, "message": "Try again later.", "status": "UNAVAILABLE"}}
+    replies = [httpx.Response(200, json=real_body(model=f"{main.MODEL}-001")), httpx.Response(503, json=error)]
+
+    def handler(request):
+        if request.url.path.endswith(":countTokens"):
+            return httpx.Response(200, json={"totalTokens": 3})
+        return replies.pop(0)
+
+    fake_gemini_http_like_main(monkeypatch, handler)
+    for prompt in ["hello", "hello", "hello again"]:  # answered, from the cache, failed
+        client.post("/ask", json={"prompt": prompt, "cache": "use"})
+    rows = db.fetch_requests()
+
+    assert sorted((row["status"], row["cache_status"]) for row in rows) == [
+        (db.STATUS_OK, "hit"), (db.STATUS_OK, "miss"), (db.STATUS_UPSTREAM_ERROR, "miss"),
+    ]
+    assert [row["model"] for row in rows] == [main.MODEL] * 3
+    assert [group["model"] for group in db.summarize_requests()["by_model"]] == [main.MODEL]
+    assert db.summarize_requests(model=main.MODEL)["requests"] == 3
 
 
 def test_real_sdk_timeout(monkeypatch, client):

@@ -44,7 +44,7 @@ COLUMNS = {
     "request_id": "TEXT PRIMARY KEY", # something we probably will generate
     "timestamp": "TEXT NOT NULL",  # UTC, ISO 8601
     "endpoint": "TEXT", 
-    "model": "TEXT",
+    "model": "TEXT",  # the model asked for (GEMINI_MODEL), not the version a reply names (some old rows have that)
     "interaction_id": "TEXT",  # Gemini's id for the interaction
     "prompt_hash": "TEXT",  # never the prompt itself
     "compression": "TEXT",  # ordered stage label, e.g. "code+concise" or "none"
