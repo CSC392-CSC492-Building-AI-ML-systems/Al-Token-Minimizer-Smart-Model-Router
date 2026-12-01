@@ -272,6 +272,36 @@ def test_a_body_that_isnt_json_or_utf8_gets_a_422(monkeypatch, client, path, bod
     assert db.fetch_requests() == []
 
 
+def strict_json(text):
+    """json.loads, but without the NaN and Infinity that Python accepts and JSON doesn't have."""
+    def refuse(constant):
+        raise ValueError(f"{constant} isn't JSON")
+    return json.loads(text, parse_constant=refuse)
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/ask", '{"prompt": "hello", "soft_output_limit": NaN}'),
+    ("/ask", '{"prompt": "hello", "soft_output_limit": Infinity}'),
+    ("/ask", '{"prompt": "hello", "soft_output_limit": -1e400}'),  # too big for a float: -Infinity
+    ("/ask", '{"prompt": NaN}'),
+    ("/ask", '{"soft_output_limit": NaN}'),  # the missing prompt's error sends the whole body back
+    ("/ask", '{"prompt": "caf\\udce9", "kb": Infinity}'),
+    ("/kb/pages", '{"name": "notes", "text": NaN}'),
+])
+def test_a_number_that_json_cant_have_gets_a_422(monkeypatch, client, path, body):
+    # Python reads NaN and Infinity in a request, but the 422 that sends them back
+    # can't write them as JSON
+    sent = []
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kw: sent.append(kw) or ok_reply())
+
+    response = client.post(path, content=body, headers={"Content-Type": "application/json"})
+
+    assert response.status_code == 422
+    assert strict_json(response.text)["detail"]
+    assert sent == []
+    assert db.fetch_requests() == []
+
+
 def test_get_ask_takes_a_soft_limit(monkeypatch, client):
     sent = {}
     monkeypatch.setattr(main.client.interactions, "create", lambda **kw: sent.update(kw) or ok_reply())
