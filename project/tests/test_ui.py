@@ -250,3 +250,37 @@ def test_kb_search_hits_are_shown_without_loading_their_images(app, monkeypatch)
 
     assert_no_images(app)
     assert not app.exception
+
+
+# With several server workers, the one that answers /kb/status can say "ready" before the
+# rebuild for the new page has started on another one, or after it failed there
+@pytest.mark.parametrize("up_to_date", [True, False], ids=["up-to-date", "out-of-date"])
+def test_adding_a_page_says_the_index_is_up_to_date_only_when_it_is(app, monkeypatch, up_to_date):
+    status = {"state": "ready", "error": None, "built_at": None, "seconds": None, "kb_version": "v2",
+              "index_version": "v2" if up_to_date else "v1", "chunks": 3, "up_to_date": up_to_date}
+
+    def api(method, url, **kwargs):
+        if method == "POST" and url.endswith("/kb/pages"):
+            return reply({"name": "notes.md", "replaced": False, "status": "rebuilding"})
+        if url.endswith("/kb/status"):
+            return reply(status)
+        if url.endswith("/kb/pages"):
+            return reply({"pages": [], "status": status})
+        return no_api()
+
+    monkeypatch.setattr(requests, "request", api)
+    [name] = [t for t in app.text_input if t.label == "Page name"]
+    name.input("notes.md")
+    [text] = [t for t in app.text_area if t.label.startswith("Or paste the content")]
+    text.input("# Notes")
+    [add] = [b for b in app.button if b.label == "Add page"]
+    add.click().run()
+
+    out_of_date = "The index doesn't match the pages yet. Rebuild it so /ask uses the current pages."
+    if up_to_date:
+        assert [s.value for s in app.success] == ["Added notes.md, the index is up to date."]
+        assert out_of_date not in [w.value for w in app.warning]
+    else:  # the index status under the message says the rest
+        assert [s.value for s in app.success] == ["Added notes.md."]
+        assert out_of_date in [w.value for w in app.warning]
+    assert not app.exception

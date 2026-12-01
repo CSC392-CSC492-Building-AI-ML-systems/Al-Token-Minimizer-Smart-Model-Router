@@ -603,9 +603,11 @@ with tab_kb:
             if saved is not None:
                 done = wait_for_index()
                 verb = "Replaced" if saved["replaced"] else "Added"
-                if done is not None and done["state"] == "ready":
+                # "ready" is only the state of the server worker that answered, which may not be
+                # the one rebuilding the index for this page
+                if done is not None and done["state"] == "ready" and done["up_to_date"]:
                     st.session_state.kb_message = f"{verb} {saved['name']}, the index is up to date."
-                else:
+                else:  # the status under the message says whether the index matches the pages
                     st.session_state.kb_message = f"{verb} {saved['name']}."
                 st.rerun()
 
