@@ -3,7 +3,7 @@
 import pytest
 
 from kb import embed, evaluate, load, retrieve
-from kb.chunk import CHUNKERS, DEFAULT_STRATEGY
+from kb.chunk import CHUNKERS, DEFAULT_STRATEGY, blocks, units
 from kb.evaluate import check_cases
 
 
@@ -13,6 +13,62 @@ def test_every_eval_phrase_is_on_its_page():
 
 def test_default_strategy_exists():
     assert DEFAULT_STRATEGY in CHUNKERS
+
+
+LONG_CODE = "def summarize(items):\n" + "".join(
+    f"    total_{i} = compute_value(item_{i}, weight_{i})\n" for i in range(60)) + "\n    return total_0\n"
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_a_long_code_block_stays_whole_with_its_lines(fence):
+    # a ~~~ block was read as prose: split at its blank lines, and on words with its line breaks lost
+    code = f"{fence}python\n{LONG_CODE}{fence}"
+    page = f"# Totals\n\nHow the totals are computed:\n\n{code}\n\nThat is all."
+    assert units(page, max_tokens=200) == ["# Totals\n\nHow the totals are computed:", code, "That is all."]
+
+
+@pytest.mark.parametrize("outer", ["~~~", "````"])
+def test_a_shorter_or_different_fence_doesnt_end_a_code_block(outer):
+    example = f"{outer}markdown\nExample:\n\n```python\nx = 1\n```\n\nEnd of example.\n{outer}"
+    assert blocks(f"Intro.\n\n{example}\n\nAfter the example.") == [
+        ("Intro.", False), (example, True), ("After the example.", False)]
+
+
+def test_a_fence_with_text_after_it_doesnt_end_a_code_block():
+    # like the next block's opening fence, when this one's closing fence is missing
+    code = "```python\nx = 1\n```python\ny = 2\n```"
+    assert blocks(f"{code}\n\nAfter the code.") == [(code, True), ("After the code.", False)]
+
+
+@pytest.mark.parametrize("first, is_code", [
+    ("```python\ndef f():\n\n    return 1\n```", True),
+    ("# Title", False),
+], ids=["fence", "heading"])
+def test_a_byte_order_mark_doesnt_hide_the_first_line(first, is_code):
+    # a page from a file saved with one: the opening fence or heading on its first line was missed
+    assert blocks(f"\ufeff{first}\n\nAfter it.") == [(first, is_code), ("After it.", False)]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("```\nx = 1\n````\n\nAfter.", [("```\nx = 1\n````", True), ("After.", False)]),
+    ("~~~\nx = 1\n~~~~\n\nAfter.", [("~~~\nx = 1\n~~~~", True), ("After.", False)]),
+    ("Run this:\n```bash\npip install x\n```", [("Run this:", False), ("```bash\npip install x\n```", True)]),
+    ("1. Install it:\n\n    ```bash\n    pip install x\n\n    pip install y\n    ```",
+     [("1. Install it:", False), ("    ```bash\n    pip install x\n\n    pip install y\n    ```", True)]),
+], ids=["longer close", "longer tilde close", "right after text", "indented"])
+def test_how_a_code_block_starts_and_ends(text, expected):
+    assert blocks(text) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Intro.\n\n```\nx = 1\n\ny = 2", [("Intro.", False), ("```\nx = 1", False), ("y = 2", False)]),
+    ("Install\n~~~~~~~\n\nRun it.\n\nUse\n~~~\n\nCall it.",
+     [("Install\n~~~~~~~", False), ("Run it.", False), ("Use\n~~~", False), ("Call it.", False)]),
+], ids=["backticks", "underlines"])
+def test_a_fence_thats_never_closed_doesnt_start_a_code_block(text, expected):
+    # like the ~ underlines of a text page, the first one the longest: the rest of the page was one
+    # code block, and code blocks are never split, however long
+    assert blocks(text) == expected
 
 
 @pytest.fixture

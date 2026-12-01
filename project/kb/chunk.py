@@ -4,10 +4,13 @@ Run from the project folder to compare them:
     uv run python -m kb.chunk
 """
 
+import re
 from dataclasses import dataclass
 from typing import Protocol
 
 from kb.load import load_corpus
+
+_FENCE = re.compile(r"\s*(`{3,}|~{3,})")  # a line that starts with a code fence: ``` or ~~~, or longer
 
 
 @dataclass(frozen=True)
@@ -32,27 +35,46 @@ def _join(pieces):
     return "\n\n".join(pieces)
 
 
-def blocks(text: str) -> list[tuple[str, bool]]:
-    """Split text into (block, is_code) pairs. Code blocks stay whole even with blank lines."""
-    result, current, in_code = [], [], False
-    for line in text.splitlines():
-        if line.lstrip().startswith("```"):
-            if not in_code and current:  # opening fence ends the paragraph before it
-                result.append(("\n".join(current), False))
-                current = []
+def _paragraphs(lines):
+    """(paragraph, False) pairs, split at blank lines."""
+    result, current = [], []
+    for line in lines:
+        if line.strip():
             current.append(line)
-            if in_code:  # closing fence
-                result.append(("\n".join(current), True))
-                current = []
-            in_code = not in_code
-        elif in_code or line.strip():
-            current.append(line)
-        elif current:  # blank line ends a paragraph
+        elif current:
             result.append(("\n".join(current), False))
             current = []
     if current:
-        result.append(("\n".join(current), in_code))
+        result.append(("\n".join(current), False))
     return result
+
+
+def blocks(text: str) -> list[tuple[str, bool]]:
+    """Split text into (block, is_code) pairs. Code blocks stay whole even with blank lines.
+
+    As in Markdown, a code block starts at a fence of ``` or ~~~ (or longer) and ends
+    at a fence of the same character, at least as long, with nothing after it. As in
+    compressor/code.py, a fence that's never closed doesn't start a code block: it and
+    the rest of the page are prose. (The ~ underlines of a text page could otherwise
+    make the rest of it one code block, and code blocks are never split.)
+    """
+    result, prose, code, fence = [], [], [], None  # fence: the opening fence of the code block we're in
+    # a byte order mark (from a file saved with one) would hide a fence or heading on the first line
+    for line in text.removeprefix("\ufeff").splitlines():
+        if fence is None:
+            opening = _FENCE.match(line)
+            if opening:
+                code, fence = [line], opening[1]
+            else:
+                prose.append(line)
+            continue
+        code.append(line)
+        mark = line.strip()
+        if len(mark) >= len(fence) and mark == fence[0] * len(mark):  # closing fence
+            # a code block after all, so its opening fence ended the paragraph before it
+            result += _paragraphs(prose) + [("\n".join(code), True)]
+            prose, code, fence = [], [], None
+    return result + _paragraphs(prose + code)  # code: the lines from a fence that was never closed
 
 
 def units(text: str, max_tokens: int) -> list[str]:
