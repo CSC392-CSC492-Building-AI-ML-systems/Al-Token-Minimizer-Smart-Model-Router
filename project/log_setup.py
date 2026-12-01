@@ -66,9 +66,11 @@ def setup_logging(log_dir=None, level=logging.INFO):
         setattr(handler, _HANDLER_TAG, True)
         root.addHandler(handler)
 
-    # the http libraries log every request at INFO, which drowns out our own lines
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # the http libraries log every request at INFO, which drowns out our own lines,
+    # and a GET /ask URL has the prompt in it (httpx2 is the one FastAPI's TestClient
+    # uses, which the benchmarks call the app through)
+    for name in ("httpx", "httpx2", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
     # fastapi dev's file watcher logs "1 change detected" for every file change,
     # including writes to logs/app.log itself, so it loops forever without this
     logging.getLogger("watchfiles").setLevel(logging.WARNING)
