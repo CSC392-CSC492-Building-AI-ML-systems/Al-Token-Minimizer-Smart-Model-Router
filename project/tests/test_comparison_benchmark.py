@@ -379,6 +379,61 @@ def test_the_benchmark_kb_is_the_base_pages_only(monkeypatch, tmp_path):
     assert setup.setup_kb("token")[0] == metadata
 
 
+def before_main(monkeypatch):
+    """For calling setup_gemini as run() does: before main is imported, and without the developer's .env."""
+    import sys
+
+    import dotenv
+
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.delitem(sys.modules, "main", raising=False)
+    # setup_gemini sets GEMINI_MODEL. setenv takes it out again after when it wasn't set, which
+    # delenv doesn't, so the benchmark's model would reach a main imported by a later test
+    monkeypatch.setenv("GEMINI_MODEL", "set by setup_gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key-for-tests")
+
+
+@pytest.mark.parametrize(("setting", "seconds"), [(None, 120), ("30", 30)])
+def test_direct_calls_time_out_after_gemini_timeout_seconds(monkeypatch, setting, seconds):
+    # as main.client's do: without a timeout a call on a dead connection (e.g. after the
+    # computer slept) waits forever, and the run with it
+    import httpx
+
+    from comparison_benchmark import setup
+
+    before_main(monkeypatch)
+    if setting is None:
+        monkeypatch.delenv("GEMINI_TIMEOUT_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", setting)
+    timeouts = []
+
+    def handle_request(transport, request):
+        timeouts.append(request.extensions["timeout"])
+        return httpx.Response(200, json={
+            "id": "v1", "status": "completed",
+            "steps": [{"type": "model_output", "content": [{"type": "text", "text": "answer"}]}],
+        })
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
+    client, model = setup.setup_gemini()
+
+    assert benchmark_run._direct_answer(client, model, "question?", None, ())["text"] == "answer"
+    assert timeouts == [dict.fromkeys(("connect", "read", "write", "pool"), seconds)]
+
+
+@pytest.mark.parametrize("value", ["0", "9", "nan", "inf"])
+def test_direct_calls_refuse_the_timeouts_main_refuses(monkeypatch, value):
+    # Gemini refuses a deadline under 10s, and NaN or infinity can't be made milliseconds
+    from comparison_benchmark import setup
+
+    before_main(monkeypatch)
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", value)
+
+    with pytest.raises(ValueError, match="at least 10"):
+        setup.setup_gemini()
+
+
 class RateLimited(Exception):
     status_code = 429
 

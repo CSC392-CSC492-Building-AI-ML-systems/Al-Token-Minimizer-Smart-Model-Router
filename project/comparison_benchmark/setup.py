@@ -33,11 +33,24 @@ def setup_kb(strategy=None):
     return embed.build_index(strategy, INDEX_DIR, load.CORPUS_DIR)
 
 
+def _timeout_seconds():
+    """GEMINI_TIMEOUT_SECONDS, checked as main.py checks it (main can't be imported
+    before setup_gemini). Without a timeout a direct call on a dead connection, e.g.
+    after the computer slept, would wait forever."""
+    import os
+
+    seconds = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", "120"))
+    if not 10 <= seconds < float("inf"):  # (turns away NaN too)
+        raise ValueError("GEMINI_TIMEOUT_SECONDS must be at least 10 seconds, Gemini refuses a shorter deadline")
+    return seconds
+
+
 def setup_gemini():
     """Prepare a direct Gemini client and configure the proxy model for this process.
 
     Call before importing ``main``. The app reads ``GEMINI_MODEL`` during
-    import, so both direct and proxy calls use the same model.
+    import, so both direct and proxy calls use the same model. Direct calls
+    time out after GEMINI_TIMEOUT_SECONDS, as the proxy's do.
     """
     import os
     import sys
@@ -49,6 +62,7 @@ def setup_gemini():
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY not set; add it to project/.env")
+    timeout_seconds = _timeout_seconds()
 
     loaded_main = sys.modules.get("main")
     if loaded_main is not None and (
@@ -60,4 +74,8 @@ def setup_gemini():
         )
 
     os.environ["GEMINI_MODEL"] = FREE_GEMINI_MODEL
-    return genai.Client(api_key=api_key), FREE_GEMINI_MODEL
+    client = genai.Client(
+        api_key=api_key,
+        http_options=genai.types.HttpOptions(timeout=int(timeout_seconds * 1000)),  # the SDK takes ms
+    )
+    return client, FREE_GEMINI_MODEL
