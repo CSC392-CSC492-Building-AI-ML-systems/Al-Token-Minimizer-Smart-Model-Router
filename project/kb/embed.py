@@ -66,7 +66,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build the knowledge-base index.")
     parser.add_argument("--strategy", choices=[*CHUNKERS, "all"], default=DEFAULT_STRATEGY)
     args = parser.parse_args()
+    # The semantic chunker imports kb.embed. Build through that copy of this file,
+    # or `python -m kb.embed` loads the embedding model a second time for it.
+    from kb import embed
+
     for strategy in CHUNKERS if args.strategy == "all" else [args.strategy]:
-        meta, vectors = build_index(strategy)
+        meta, vectors = embed.build_index(strategy)
         print(f"{strategy:<9} {len(meta['chunks'])} chunks embedded, KB version {meta['kb_version'][:12]}")
     print(f"saved to {INDEX_DIR}/")
