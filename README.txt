@@ -263,7 +263,8 @@ REDIS (DOCKER)
 
 The semantic cache stores its entries in Redis Stack (Redis plus vector
 search), run in Docker. docker-compose.yml in the project folder sets it up:
-port 6379, at most 3 GB of entries (least recently used are dropped first),
+port 6379 on this computer only (127.0.0.1, since Redis has no password),
+at most 3 GB of entries (least recently used are dropped first),
 a 4 GB limit for the container, memory only (nothing written to disk), and it
 restarts with Docker unless you stop it.
 
@@ -291,7 +292,7 @@ Day to day, from the project folder:
     docker exec -it redis-cache redis-cli     a Redis prompt, e.g. DBSIZE, KEYS semantic_cache:*
 
 The server doesn't start Docker or Redis itself, start them before it. Redis
-Insight (a desktop app) can also browse the data: connect to localhost:6379.
+Insight (a desktop app) can also browse the data: connect to 127.0.0.1:6379.
 REDIS_URL in .env points the server at a different Redis.
 
 TELEMETRY AND PRIVACY

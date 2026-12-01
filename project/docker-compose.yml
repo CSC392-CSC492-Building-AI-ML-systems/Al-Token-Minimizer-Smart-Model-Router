@@ -3,7 +3,10 @@ services:
     image: redis/redis-stack-server:latest
     container_name: redis-cache
     ports:
-      - "6379:6379"
+      # This computer only: Redis has no password, and the semantic cache keeps
+      # prompts and answers in plain text. Without the address, other machines
+      # on the network could read and change them.
+      - "127.0.0.1:6379:6379"
     environment:
       # Redis keeps its data under 3 GB, dropping the least recently used entries.
       # Memory only: nothing is written to disk (no appendonly file, no snapshots),
