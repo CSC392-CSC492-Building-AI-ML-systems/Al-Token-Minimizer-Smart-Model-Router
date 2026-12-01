@@ -36,6 +36,7 @@ Results (a telemetry db, every answer and the report) go to kb/results/<time>-<d
 import argparse
 import json
 import os
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -190,6 +191,12 @@ def report(summary):
 
 
 def run(docs="fastapi", modes=MODES, limit=None, delay=5.0, retries=4, backoff=20.0):
+    # before anything is called: a limit of 0 would run every question, -1 all but the last,
+    # retries -1 ask nothing and crash, and a negative wait fail after a paid call
+    if limit is not None and limit < 1:
+        sys.exit("limit must be positive")
+    if retries < 0 or not delay >= 0 or not backoff >= 0:  # (not >= turns away NaN too)
+        sys.exit("retries, delay and backoff must be nonnegative")
     check_cases(docs)
     out = RESULTS_DIR / f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{docs}"
     out.mkdir(parents=True)
@@ -208,7 +215,7 @@ def run(docs="fastapi", modes=MODES, limit=None, delay=5.0, retries=4, backoff=2
     if "chunks" in modes:
         index = get_index(docs)
         retrieve("warm up", k=1, index=index)  # load the model before timing anything
-    cases = cases[:limit] if limit else cases
+    cases = cases[:limit] if limit is not None else cases
     print(f"{docs}: {len(cases)} questions x {len(modes)} modes ({', '.join(modes)}), {main.MODEL}, "
           f"{len(whole)} pages\n")
 

@@ -1,9 +1,23 @@
 """kb.benchmark's doc sets, answer check and summary, without Gemini calls."""
 
+import os
+from types import SimpleNamespace
+
 import pytest
 
 from kb import benchmark
 from kb.evaluate import CASES
+
+os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # run() imports main, which needs one
+
+
+@pytest.fixture
+def results_dir(monkeypatch, tmp_path):
+    """Where run() saves. It sets these variables for main; monkeypatch puts them back after the test."""
+    monkeypatch.setattr(benchmark, "RESULTS_DIR", tmp_path / "results")
+    for name in ("TELEMETRY_DB_PATH", "SEMANTIC_CACHE_ENABLED"):
+        monkeypatch.setenv(name, os.environ.get(name, ""))
+    return tmp_path / "results"
 
 
 def test_every_fastapi_eval_question_has_answer_keywords():
@@ -58,3 +72,37 @@ def test_the_report_has_no_averages_for_a_mode_whose_requests_all_failed():
     }
     assert lines[6].split() == ["correct", "1/1", "0/0"]
     assert lines[7] == "failed requests: {'whole': 2}"
+
+
+@pytest.mark.parametrize("options", [
+    {"limit": 0},  # ran every question
+    {"limit": -1},  # ran all but the last
+    {"retries": -1},  # asked nothing, then crashed
+    {"delay": -1},  # failed after the first call
+    {"backoff": -1},  # failed after the first 429
+    {"delay": float("nan")},
+])
+def test_run_stops_before_any_call_on_options_that_would_waste_it(options, results_dir, monkeypatch):
+    monkeypatch.setattr(benchmark, "ask", lambda *args: pytest.fail("asked Gemini"))
+    with pytest.raises(SystemExit):
+        benchmark.run("zorbit", modes=("none",), **options)
+    assert not results_dir.exists()
+
+
+def test_a_limit_runs_only_the_first_questions(results_dir, monkeypatch):
+    asked = []
+
+    def ask(main, question, mode, whole, index, retries, backoff):
+        asked.append((question, mode))
+        record = SimpleNamespace(status="ok", input_tokens_reported=10, output_tokens=2, thought_tokens=None,
+                                 total_tokens=12, latency_total_ms=5.0)
+        return "an answer", record, 0.0
+
+    monkeypatch.setattr(benchmark, "ask", ask)
+    summary = benchmark.run("zorbit", modes=("none", "whole"), limit=2, delay=0)
+
+    _, cases = benchmark.DOC_SETS["zorbit"]
+    assert asked == [(question, mode) for question, _ in cases[:2] for mode in ("none", "whole")]
+    assert summary["whole"]["requests"] == 2
+    (run_dir,) = results_dir.iterdir()
+    assert len((run_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()) == 4
