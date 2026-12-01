@@ -763,21 +763,68 @@ def test_invalid_run_settings_fail_before_making_requests(tmp_path, overrides):
     assert not (tmp_path / "results").exists()
 
 
-@pytest.mark.parametrize("overrides", [
-    {"delay": float("nan")}, {"delay": float("inf")}, {"backoff": float("nan")}, {"backoff": float("inf")},
-])
-def test_waits_time_sleep_refuses_fail_before_making_requests(monkeypatch, tmp_path, overrides):
-    # otherwise the first wait, after the first call or its retry, stops the run with no report
-    calls = []
-
+def _rate_limited_once(calls):
     def create(**kwargs):
         calls.append(kwargs)
         if len(calls) == 1:
             raise RateLimited("slow down")
         return ok_reply("22.22")
 
-    monkeypatch.setattr(main.client.interactions, "create", create)
-    with pytest.raises(SystemExit, match="finite"):
+    return create
+
+
+@pytest.mark.parametrize("overrides", [
+    {"delay": float("nan")}, {"delay": float("inf")}, {"backoff": float("nan")}, {"backoff": float("inf")},
+    {"delay": 1e10}, {"backoff": 1e10},  # finite, but OverflowError too
+])
+def test_waits_time_sleep_refuses_fail_before_making_requests(monkeypatch, tmp_path, overrides):
+    # otherwise the first wait, after the first call or its retry, stops the run with no report
+    calls = []
+    monkeypatch.setattr(main.client.interactions, "create", _rate_limited_once(calls))
+    with pytest.raises(SystemExit, match="from 0 to"):
         run.run(run_args(tmp_path, **overrides))
     assert calls == []
     assert not (tmp_path / "results").exists()
+
+
+@pytest.mark.parametrize("overrides", [{"delay": 24 * 60 * 60 + 1}, {"backoff": 24 * 60 * 60 + 1}])
+def test_waits_over_a_day_fail_before_making_requests(monkeypatch, tmp_path, overrides):
+    # as in kb.benchmark: time.sleep's own limit depends on the platform (OSError at
+    # threading.TIMEOUT_MAX on Linux), and a day is as long as a daily quota takes to come back
+    calls = []
+    monkeypatch.setattr(main.client.interactions, "create", _rate_limited_once(calls))
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    with pytest.raises(SystemExit, match="from 0 to"):
+        run.run(run_args(tmp_path, **overrides))
+    assert calls == []
+    assert not (tmp_path / "results").exists()
+
+
+def test_run_takes_the_longest_wait_allowed(monkeypatch, tmp_path):
+    from kb import benchmark as kb_benchmark
+
+    calls, waits = [], []
+    monkeypatch.setattr(main.client.interactions, "create", _rate_limited_once(calls))
+    monkeypatch.setattr(run.time, "sleep", waits.append)
+    run.run(run_args(tmp_path, tests=["control_short"], repeats=1, delay=run.MAX_WAIT, backoff=run.MAX_WAIT))
+    assert waits == [run.MAX_WAIT, run.MAX_WAIT]  # before the retry, then after the call
+    assert run.MAX_WAIT == kb_benchmark.MAX_WAIT  # a copy, so the two benchmarks take the same waits
+
+
+@pytest.mark.parametrize("backoff, retries, waits", [
+    (10.0, 4, [10.0, 20.0, 40.0, 80.0]),  # each wait twice the one before
+    (30_000.0, 4, [30_000.0, 60_000.0, 24 * 60 * 60, 24 * 60 * 60]),  # but no longer than a day
+    (0.0, 1100, [0.0] * 1100),  # 0.0 * 2**1024 raised OverflowError, so a run with no backoff crashed
+])
+def test_the_wait_before_a_retry_doubles_up_to_the_longest_allowed(monkeypatch, backoff, retries, waits):
+    stored = {"status": db.STATUS_UPSTREAM_ERROR, "http_status": 429, "input_tokens_reported": None,
+              "output_tokens": None, "total_tokens": None}
+    response = SimpleNamespace(status_code=429, json=lambda: {"detail": {"request_id": "r1"}})
+    client = SimpleNamespace(post=lambda path, json: response)
+    requests = SimpleNamespace(fetch_requests=lambda request_id: [stored])
+    slept = []
+    monkeypatch.setattr(run.time, "sleep", slept.append)
+    row = run._call(client, requests, cases.TESTS["control_short"], "none",
+                    SimpleNamespace(retries=retries, backoff=backoff))
+    assert (row["attempts"], row["http_status"]) == (retries + 1, 429)
+    assert slept == waits

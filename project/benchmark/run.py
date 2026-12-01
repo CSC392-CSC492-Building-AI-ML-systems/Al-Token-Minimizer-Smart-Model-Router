@@ -83,6 +83,10 @@ ROW_COLUMNS = (
 # rate limited, overloaded ("high demand") or out of time (504 DEADLINE_EXCEEDED): wait and try again
 RETRY_HTTP = {429, 500, 502, 503, 504}
 RETRY_STATUSES = {"timeout", "connection_error"}
+# The longest wait between calls or before a retry: a day, as long as a daily quota takes to come
+# back, and far below what time.sleep can do, whose own limit depends on the platform. A copy of
+# kb.benchmark's MAX_WAIT (a test keeps them the same), so this benchmark doesn't import the KB one.
+MAX_WAIT = 24 * 60 * 60
 
 
 # ---------------------------------------------------------------- run
@@ -99,9 +103,9 @@ def run(args):
     if not modes or set(modes) - set(CACHE_MODES) or len(modes) != len(set(modes)):
         sys.exit(f"cache modes must be distinct choices from {list(CACHE_MODES)}")
     if (args.repeats < 1 or args.retries < 0 or args.max_rate_limited < 1
-            or not 0 <= args.delay < float("inf") or not 0 <= args.backoff < float("inf")):  # (turns away NaN too)
-        sys.exit("repeats and max-rate-limited must be positive; retries, delay and backoff must be "
-                 "nonnegative, and delay and backoff finite")
+            or not 0 <= args.delay <= MAX_WAIT or not 0 <= args.backoff <= MAX_WAIT):  # (turns away NaN too)
+        sys.exit(f"repeats and max-rate-limited must be positive, retries nonnegative, and delay and backoff "
+                 f"from 0 to {MAX_WAIT} seconds")
     if not args.pipelines or not args.tests or len(args.pipelines) != len(set(args.pipelines)) or len(args.tests) != len(set(args.tests)):
         sys.exit("pipeline and test names must be nonempty and unique")
     if not 0 <= args.threshold <= 1:
@@ -295,7 +299,8 @@ def _split(name):
 
 
 def _call(client, db, case, pipeline_name, args, cache_mode="off"):
-    """POST the case to /ask, retrying rate limits and timeouts. Returns the results.jsonl fields."""
+    """POST the case to /ask, retrying rate limits and timeouts, each wait twice the one before up
+    to MAX_WAIT. Returns the results.jsonl fields."""
     stages, limit = _split(pipeline_name)
     body = {"prompt": case.prompt, "system": case.system,
             "stages": list(compression.resolve_stages(stages)),
@@ -304,6 +309,7 @@ def _call(client, db, case, pipeline_name, args, cache_mode="off"):
         body["soft_output_limit"] = None if limit == NO_LIMIT else limit
     attempts = []
     started = time.perf_counter()
+    wait = args.backoff
     for attempt in range(1, args.retries + 2):
         response = client.post("/ask", json=body)
         payload = response.json()
@@ -317,9 +323,11 @@ def _call(client, db, case, pipeline_name, args, cache_mode="off"):
         retryable = stored["http_status"] in RETRY_HTTP or stored["status"] in RETRY_STATUSES
         if response.status_code == 200 or not retryable or attempt > args.retries:
             break
-        wait = args.backoff * 2 ** (attempt - 1)
         print(f"    {stored['status']} ({stored['http_status']}), retrying in {wait:g}s")
         time.sleep(wait)
+        # one doubling at a time: backoff * 2**(attempt - 1) can pass MAX_WAIT, and from a
+        # backoff of 0.0 it raises OverflowError (int too large) after 1024 retries
+        wait = min(wait * 2, MAX_WAIT)
 
     return {
         "request_id": request_id,
