@@ -247,14 +247,20 @@ the same (bge-small embeddings, stored in Redis) and returns its answer without
 calling Gemini. The same model, system prompt, chunks, stages and soft output
 limit are needed for a hit; only the question is compared by meaning.
 Code in ``` blocks isn't compared by meaning but has to be the same exactly, so
-the same question about an edited file is a miss. A question over 64 tokens
+the same question about an edited file is a miss. Text of more than one line
+outside the blocks has to be the same exactly too, as the cache can't tell
+pasted lines (code, a document, an error) from the question: such a prompt only
+hits when it's asked again in the same words. A question over 64 tokens
 (about 45 words) without its code blocks skips the semantic cache: pasted text
 that long outweighs the question, so another question about the same text would
-look the same. Text outside a ``` block counts as question, so two questions
-about the same few lines pasted without one can still match: put pastes in a
-block. The model doesn't see letter case, accents or spacing either, so a
+look the same. A paste on the question's own line counts as question, so two
+questions about the same one-line paste (a sentence, a query, a line of code),
+or one question about two versions of it, can still match. `inline code` has
+to be the same exactly, but it still counts as part of the question, so two
+questions about the same inline paste can match too: a paste goes in a
+``` block. The model doesn't see letter case, accents or spacing either, so a
 question that differs from a stored one only in those (indentation in code,
-True vs true) is a miss, and `inline code` has to be the same exactly too.
+True vs true) is a miss.
 cache="refresh" skips the lookup and stores the new answer, cache="off" skips
 both. Hits have cache_status hit and cache_hit "semantic" (exact hits: "exact").
 The answer is stored after the reply is sent, so until that's done (usually

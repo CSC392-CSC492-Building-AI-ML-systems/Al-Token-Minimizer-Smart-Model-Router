@@ -12,10 +12,12 @@ output limit), so a changed document or system prompt never returns an old
 answer. Pass the prompt from before compression. Code in ``` blocks is left
 out of the embedding and has to be the same exactly, like the chunks, as do
 the numbers and operators in the rest (the model puts 17 + 25 closer to
-17 * 25 than most rewordings are). A question over QUESTION_TOKENS without
-its code blocks is neither stored nor looked up: pasted text that long
-outweighs the question in the embedding, so another question about the same
-text would match it.
+17 * 25 than most rewordings are), and all of the rest if it has more than one
+line: lines pasted outside a block (code, a document, an error) can't be told
+from the question. A question over QUESTION_TOKENS without its code blocks is
+neither stored nor looked up: pasted text that long outweighs the question in
+the embedding, so another question about the same text would match it. A paste
+on the question's own line counts as question.
 The model doesn't see letter case, accents or spacing either, so a question
 that differs from the stored one only in those (an indented line of code, True
 vs true) is a miss, and `inline code` has to be the same exactly too.
@@ -208,13 +210,17 @@ def _question(prompt: Prompt) -> str:
 
 def _exact(text):
     """The parts of `text` a hit needs letter for letter: its code blocks and
-    `inline code`, and the numbers and operators in the rest, as the model
-    barely tells them apart ("What does print(2+3) output?" and print(2*3) are
-    0.021 apart)."""
+    `inline code`, the numbers and operators in the rest, as the model barely
+    tells them apart ("What does print(2+3) output?" and print(2*3) are 0.021
+    apart), and the rest itself if it has more than one line: lines outside a
+    block may be pasted (code, a document, an error), which the cache can't
+    tell from the question, and a shared paste outweighs the question."""
     blocks = [match.group() for match in _CODE_BLOCK.finditer(text)]
     rest = _CODE_BLOCK.sub(" ", text)
     inline = [match.group() for match in _INLINE_CODE.finditer(rest)]
-    return [blocks, inline, _NUMBERS_AND_OPERATORS.findall(_INLINE_CODE.sub(" ", rest))]
+    lines = [line for line in rest.splitlines() if line.strip()]
+    numbers = _NUMBERS_AND_OPERATORS.findall(_INLINE_CODE.sub(" ", rest))
+    return [blocks, inline, numbers, rest if len(lines) > 1 else None]
 
 
 def _tokens(text):
@@ -354,7 +360,8 @@ def _cli_list(args):
         )
     print(
         f"\n{len(entries)} entr{'y' if len(entries) == 1 else 'ies'} shown. "
-        "Same scope = same model, settings, system prompt, chunks, code, numbers and operators."
+        "Same scope = same model, settings, system prompt, chunks, code, numbers and operators "
+        "(and all the text, if it has more than one line)."
     )
 
 

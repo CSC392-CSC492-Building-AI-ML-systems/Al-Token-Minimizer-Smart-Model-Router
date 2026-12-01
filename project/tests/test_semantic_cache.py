@@ -375,7 +375,8 @@ def test_a_prompt_of_only_code_blocks_is_not_cached(redis_cache):
 @pytest.mark.parametrize(
     ("asked", "then"),
     [
-        ("if ok:\n    f()\n    g()", "if ok:\n    f()\ng()"),  # indentation
+        ("if ok:\n    f()\n    g()", "if ok:\n    f()\ng()"),  # indentation (more than one line, so exact anyway)
+        ("What does print('a  b') print?", "What does print('a b') print?"),  # spacing
         ("What does print(True) print?", "What does print(true) print?"),  # letter case
     ],
 )
@@ -402,6 +403,39 @@ def test_code_has_to_be_the_same_text_exactly(redis_cache, asked, then):
 
     assert real_lookup(Prompt(then), "m") is None
     assert real_lookup(Prompt(asked), "m") == "the first answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
+        # Text pasted outside a block outweighs the question in the embedding: with
+        # bge-small these are 0.029, 0.016 and 0.016 apart, under the 0.04 threshold
+        (
+            "def area(r):\n    return math.pi * r * r\n\nWhat does this return?",
+            "def area(r):\n    return math.pi * r * r\n\nWhat does this raise?",
+        ),
+        (
+            '{"order": "AB", "status": "shipped", "customer": "Alice"}\nHas this order shipped? Answer yes or no.',
+            '{"order": "AB", "status": "cancelled", "customer": "Alice"}\nHas this order shipped? Answer yes or no.',
+        ),
+        (
+            "What does this print?\nfor x in xs:\n    y = x\n    print(y)",
+            "What does this code print?\nfor x in xs:\n    y = x\nprint(y)",
+        ),
+    ],
+)
+def test_text_of_more_than_one_line_outside_code_blocks_has_to_be_the_same_exactly(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the first answer")
+
+    assert real_lookup(Prompt(then), "m") is None
+    assert real_lookup(Prompt(asked), "m") == "the first answer"
+
+
+def test_a_question_on_one_line_around_code_blocks_is_compared_by_meaning(redis_cache):
+    code = "```python\nprint(sum(range(4)))\n```"
+    real_store(Prompt(code + "\n\nWhat does this print?\n"), "m", "", "the answer")
+
+    assert real_lookup(Prompt(code + "\nWhat does this print out?"), "m") == "the answer"
 
 
 def test_each_variant_gets_its_own_answer_when_asked_again(redis_cache):

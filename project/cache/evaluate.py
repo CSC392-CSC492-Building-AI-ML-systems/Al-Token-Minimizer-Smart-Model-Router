@@ -94,7 +94,7 @@ def distances(embed_many, cases):
     """The distance between the two questions of every case, in order.
     Questions are normalized the way the cache does before embedding, and two
     that differ where the cache needs the same text (numbers and operators,
-    code) are inf apart."""
+    code, text of more than one line) are inf apart."""
     from cache.semantic import _exact, _question
     from compressor.pipeline import Prompt
 
