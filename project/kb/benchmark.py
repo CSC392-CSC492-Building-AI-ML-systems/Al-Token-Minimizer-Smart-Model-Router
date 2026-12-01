@@ -24,7 +24,8 @@ and again whenever its pages change, so the KB that /ask uses isn't touched.
 
 This makes real Gemini calls (one per question per mode) and uses your API
 quota. The whole-docs requests are large, so a free-tier key may get rate
-limited; the script waits and retries. Run from the project folder:
+limited; the script waits and retries, as it does when Gemini is overloaded
+(5xx). Run from the project folder:
     uv run python -m kb.benchmark                          # fastapi, every mode
     uv run python -m kb.benchmark --docs zorbit
     uv run python -m kb.benchmark --modes none chunks      # only some modes
@@ -49,10 +50,13 @@ from kb.zorbit import cases as zorbit_cases
 RESULTS_DIR = Path(__file__).parent / "results"
 MODES = ("none", "chunks", "whole")
 SYSTEM = "Answer the question using the documentation in the context."
-# The longest wait between calls or after a 429: a day, as long as a daily quota takes to come back,
+# The longest wait between calls or before a retry: a day, as long as a daily quota takes to come back,
 # and far below what time.sleep can do. Its limit depends on the platform; on Linux even
 # threading.TIMEOUT_MAX overflows, as time.sleep adds it to the monotonic clock in nanoseconds.
 MAX_WAIT = 24 * 60 * 60
+# Gemini's answers worth waiting for and asking again: rate limited, overloaded ("high demand")
+# or out of time (504 DEADLINE_EXCEEDED), as benchmark/run.py and comparison_benchmark have it
+RETRY_HTTP = {429, 500, 502, 503, 504}
 
 # Question -> keywords, any one of which a correct answer should contain (case doesn't matter)
 ANSWERS = {
@@ -124,8 +128,8 @@ def get_index(docs, strategy=DEFAULT_STRATEGY):
 
 def ask(main, question, mode, whole, index, retries, backoff):
     """Send one question the way POST /ask would and return (answer, record, retrieval ms).
-    Waits and tries again on 429s, each wait twice the one before up to MAX_WAIT; any other
-    error is returned as the record's status."""
+    Waits and tries again when Gemini answers with one of RETRY_HTTP, each wait twice the one
+    before up to MAX_WAIT; any other error (a timeout, say) is returned as the record's status."""
     from compressor.pipeline import Chunk, Prompt
     from kb.retrieve import retrieve
     import db
@@ -149,9 +153,9 @@ def ask(main, question, mode, whole, index, retries, backoff):
         try:
             return main._answer(record, prompt, (), "off", None), record, retrieval_ms
         except Exception:
-            if record.http_status != 429 or attempt == retries:
+            if record.http_status not in RETRY_HTTP or attempt == retries:
                 return "", record, retrieval_ms
-            print(f"    rate limited, waiting {wait:.0f}s")
+            print(f"    HTTP {record.http_status}, waiting {wait:.0f}s")
             time.sleep(wait)
             # one doubling at a time: backoff * 2**attempt can pass MAX_WAIT, and from a
             # backoff of 0 it raises OverflowError (int too large) after 1024 retries
@@ -263,7 +267,7 @@ if __name__ == "__main__":
     parser.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
     parser.add_argument("--limit", type=int, help="only the first N questions")
     parser.add_argument("--delay", type=float, default=5.0, help="seconds between calls (default 5)")
-    parser.add_argument("--retries", type=int, default=4, help="retries after a 429 (default 4)")
-    parser.add_argument("--backoff", type=float, default=20.0, help="first wait after a 429, doubles (default 20)")
+    parser.add_argument("--retries", type=int, default=4, help="retries after a 429 or 5xx (default 4)")
+    parser.add_argument("--backoff", type=float, default=20.0, help="first wait before a retry, doubles (default 20)")
     args = parser.parse_args()
     run(args.docs, [mode for mode in MODES if mode in args.modes], args.limit, args.delay, args.retries, args.backoff)

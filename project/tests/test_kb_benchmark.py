@@ -145,6 +145,36 @@ def test_the_wait_after_a_429_doubles_up_to_the_longest_allowed(backoff, retries
     assert slept == waits
 
 
+@pytest.mark.parametrize("status, http_status, asked", [
+    ("upstream_error", 429, 2),  # rate limited
+    ("upstream_error", 500, 2),  # overloaded (503 "model overloaded" is common) or out of time,
+    ("upstream_error", 502, 2),  # as benchmark/run.py and comparison_benchmark retry
+    ("upstream_error", 503, 2),
+    ("upstream_error", 504, 2),
+    ("upstream_error", 400, 1),  # the same request would fail the same way
+    ("timeout", None, 1),  # the Gemini SDK never retried these either
+    ("connection_error", None, 1),
+])
+def test_a_rate_limited_or_overloaded_request_is_asked_again(status, http_status, asked, monkeypatch):
+    tries = []
+
+    def fails_once(record, *args):
+        tries.append(record)
+        if len(tries) == 1:
+            record.status, record.http_status = status, http_status
+            raise RuntimeError("Gemini failed")
+        record.status = "ok"
+        return "an answer"
+
+    slept = []
+    monkeypatch.setattr(benchmark.time, "sleep", slept.append)
+    main = SimpleNamespace(MODEL="gemini-test", _answer=fails_once)
+    answer, record, _ = benchmark.ask(main, "a question", "none", (), None, 4, 20.0)
+    assert len(tries) == asked
+    assert (answer, record.status) == (("an answer", "ok") if asked == 2 else ("", status))
+    assert slept == [20.0] * (asked - 1)
+
+
 def test_a_limit_runs_only_the_first_questions(results_dir, monkeypatch):
     asked = []
 
