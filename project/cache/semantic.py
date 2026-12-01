@@ -68,24 +68,32 @@ def _redis_url():
 
 
 # The two settings below are read after main.py loads .env: the threshold when
-# the cache is made, the TTL at each store.
+# the cache is made, the TTL at each store. warm_up() checks both at startup.
 
 
 def _ttl_seconds():
     """SEMANTIC_CACHE_TTL_SECONDS from .env: how long an entry lasts from when
     it's stored. Hits don't extend it. Only affects entries stored from then on."""
-    ttl = int(os.environ.get("SEMANTIC_CACHE_TTL_SECONDS", DEFAULT_TTL_SECONDS))
-    if ttl <= 0:
-        raise ValueError("SEMANTIC_CACHE_TTL_SECONDS must be a positive number of seconds")
+    text = os.environ.get("SEMANTIC_CACHE_TTL_SECONDS", str(DEFAULT_TTL_SECONDS))
+    try:
+        ttl = int(text)
+    except ValueError:
+        ttl = None
+    if ttl is None or ttl <= 0:
+        raise ValueError(f"SEMANTIC_CACHE_TTL_SECONDS must be a whole number of seconds, 1 or more, not {text!r}")
     return ttl
 
 
 def _distance_threshold():
     """SEMANTIC_CACHE_DISTANCE_THRESHOLD from .env: 0 only matches the same
     meaning exactly, higher allows looser matches (cosine distance, 0 to 2)."""
-    threshold = float(os.environ.get("SEMANTIC_CACHE_DISTANCE_THRESHOLD", DEFAULT_DISTANCE_THRESHOLD))
-    if not 0 <= threshold <= 2:
-        raise ValueError("SEMANTIC_CACHE_DISTANCE_THRESHOLD must be between 0 and 2")
+    text = os.environ.get("SEMANTIC_CACHE_DISTANCE_THRESHOLD", str(DEFAULT_DISTANCE_THRESHOLD))
+    try:
+        threshold = float(text)
+    except ValueError:
+        threshold = None
+    if threshold is None or not 0 <= threshold <= 2:  # (not <= turns away NaN too)
+        raise ValueError(f"SEMANTIC_CACHE_DISTANCE_THRESHOLD must be a number from 0 to 2, not {text!r}")
     return threshold
 
 
@@ -119,7 +127,15 @@ def _get_cache():
 
 def warm_up() -> None:
     """Load the model and connect to Redis now, so the first request doesn't
-    wait for it. Raises if Redis can't be reached (the model stays loaded)."""
+    wait for it. Raises if Redis can't be reached (the model stays loaded).
+    A bad setting raises SystemExit instead: main.py's startup goes on without
+    the cache after an Exception, as Redis may come up later, but a bad setting
+    stays bad and every lookup and store would fail."""
+    try:
+        _ttl_seconds()
+        _distance_threshold()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     _get_vectorizer().embed("warm up")  # the first embedding is slower than the rest
     _get_cache()
 

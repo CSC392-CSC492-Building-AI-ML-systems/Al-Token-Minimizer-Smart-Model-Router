@@ -256,6 +256,9 @@ Settings in .env:
     SEMANTIC_CACHE_DISTANCE_THRESHOLD=0.04  how close in meaning for a hit: 0 is the
                                             same meaning only, higher is looser
 
+A TTL that isn't a whole number of seconds (1 or more), or a threshold outside
+0 to 2, stops the server at startup with a message naming the setting.
+
 Redis has to be running, see REDIS (DOCKER) below. To see what's in the cache:
 
     uv run python -m cache.semantic list                       (every entry, newest first)

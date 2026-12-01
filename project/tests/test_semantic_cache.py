@@ -5,6 +5,7 @@ Run from the project folder:
     uv run --with pytest pytest tests/test_semantic_cache.py -v
 """
 
+import asyncio
 import os
 from types import SimpleNamespace
 
@@ -22,7 +23,8 @@ from cache import semantic  # noqa: E402
 from compressor.pipeline import Chunk, Prompt  # noqa: E402
 from response_cache import ResponseCache  # noqa: E402
 
-real_lookup, real_store = semantic.lookup, semantic.store  # conftest swaps these for fakes in every test
+# conftest swaps these for fakes in every test
+real_lookup, real_store, real_warm_up = semantic.lookup, semantic.store, semantic.warm_up
 
 
 @pytest.fixture(autouse=True)
@@ -442,6 +444,59 @@ def test_startup_still_works_without_redis(monkeypatch):
 
     with TestClient(main.app) as client:
         assert client.post("/ask", json={"prompt": "hello"}).status_code == 200
+
+
+@pytest.fixture
+def redis_running(monkeypatch):
+    """The real warm_up at startup, with Redis and the model faked. Returns the
+    arguments each SemanticCache was made with."""
+    made = []
+
+    class RecordingSemanticCache(FakeRedisCache):
+        def __init__(self, **kwargs):
+            super().__init__()
+            made.append(kwargs)
+
+    monkeypatch.setattr(redisvl.extensions.cache.llm, "SemanticCache", RecordingSemanticCache)
+    monkeypatch.setattr(semantic, "_cache", None)
+    monkeypatch.setattr(semantic, "_vectorizer", SimpleNamespace(_client=FakeModel(), embed=lambda text: [1.0]))
+    monkeypatch.setattr(semantic, "warm_up", real_warm_up)
+    monkeypatch.setattr(main, "SEMANTIC_CACHE_ENABLED", True)
+    return made
+
+
+async def start_up():
+    async with main.lifespan(main.app):
+        pass
+
+
+def test_startup_makes_the_cache(redis_running):
+    asyncio.run(start_up())
+    assert len(redis_running) == 1
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("SEMANTIC_CACHE_TTL_SECONDS", "18000.0"),
+        ("SEMANTIC_CACHE_TTL_SECONDS", "5h"),
+        ("SEMANTIC_CACHE_TTL_SECONDS", ""),
+        ("SEMANTIC_CACHE_TTL_SECONDS", "0"),
+        ("SEMANTIC_CACHE_DISTANCE_THRESHOLD", "3"),
+        ("SEMANTIC_CACHE_DISTANCE_THRESHOLD", ""),
+        ("SEMANTIC_CACHE_DISTANCE_THRESHOLD", "nan"),
+    ],
+)
+def test_a_bad_setting_stops_startup(monkeypatch, redis_running, name, value):
+    # Startup goes on without the cache when Redis is down, as it may come up
+    # later, but a bad setting stays bad: every lookup or store would fail
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(start_up())
+
+    assert str(exc.value).startswith(f"{name} must be") and str(exc.value).endswith(f"not {value!r}")
+    assert not redis_running
 
 
 # ---------------------------------------------------------------- settings
