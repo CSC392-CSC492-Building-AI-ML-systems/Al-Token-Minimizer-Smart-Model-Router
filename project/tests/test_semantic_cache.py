@@ -230,18 +230,18 @@ class FakeModel:
 
 
 class FakeRedisCache:
-    """Stands in for redisvl's SemanticCache: a check finds every entry in the
-    scope (newest first), as if they all meant the same."""
+    """Stands in for redisvl's SemanticCache: a check finds the num_results
+    newest entries in the scope, as if they all meant the same."""
 
     def __init__(self):
         self.entries = []
 
-    def check(self, prompt, filter_expression=None, **kwargs):
+    def check(self, prompt, filter_expression=None, num_results=1, **kwargs):
         scope = str(filter_expression)
         return [
             {"prompt": text, "response": response, "vector_distance": "0"}
             for text, response, filters in reversed(self.entries) if filters["scope"] in scope
-        ]
+        ][:num_results]
 
     def store(self, prompt, response, filters=None, **kwargs):
         self.entries.append((prompt, response, filters))
@@ -251,7 +251,7 @@ class FakeRedisCache:
 def redis_cache(monkeypatch):
     cache = FakeRedisCache()
     monkeypatch.setattr(semantic, "_cache", cache)
-    monkeypatch.setattr(semantic, "_vectorizer", SimpleNamespace(_client=FakeModel()))
+    monkeypatch.setattr(semantic, "_vectorizer", SimpleNamespace(_client=FakeModel(), embed=lambda text: [1.0]))
     return cache
 
 
@@ -312,6 +312,54 @@ def test_a_prompt_of_only_code_blocks_is_not_cached(redis_cache):
 
     assert redis_cache.entries == []
     assert real_lookup(code, "m") is None
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
+        ("if ok:\n    f()\n    g()", "if ok:\n    f()\ng()"),  # indentation
+        ("What does print(True) print?", "What does print(true) print?"),  # letter case
+    ],
+)
+def test_a_question_that_differs_only_where_the_model_cant_see_is_a_miss(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the first answer")
+
+    assert real_lookup(Prompt(then), "m") is None
+    assert real_lookup(Prompt(asked), "m") == "the first answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
+        # as above, but reworded too, so the model doesn't read them the same
+        (
+            "What does this print?\n```python\nfor i in range(3):\n    x = i\n    print(x)\n```",
+            "What does this code print?\n```python\nfor i in range(3):\n    x = i\nprint(x)\n```",
+        ),
+        ("In Python, what does `print(True and 1)` print?", "In Python, what does `print(true and 1)` output?"),
+    ],
+)
+def test_code_has_to_be_the_same_text_exactly(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the first answer")
+
+    assert real_lookup(Prompt(then), "m") is None
+    assert real_lookup(Prompt(asked), "m") == "the first answer"
+
+
+def test_each_variant_gets_its_own_answer_when_asked_again(redis_cache):
+    # The second is stored after it missed. Both read the same to the model,
+    # so Redis can return either one first
+    real_store(Prompt("What does print(True) print?"), "m", "", "True")
+    real_store(Prompt("What does print(true) print?"), "m", "", "NameError")
+
+    assert real_lookup(Prompt("What does print(True) print?"), "m") == "True"
+    assert real_lookup(Prompt("What does print(true) print?"), "m") == "NameError"
+
+
+def test_the_question_is_stored_as_asked(redis_cache):
+    real_store(Prompt("for x in xs:\n    print(x)"), "m", "", "the answer")
+
+    assert [text for text, _, _ in redis_cache.entries] == ["for x in xs:\n    print(x)"]
 
 
 # ---------------------------------------------------------------- scope

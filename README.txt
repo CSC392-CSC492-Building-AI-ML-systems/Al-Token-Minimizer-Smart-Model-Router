@@ -240,7 +240,9 @@ the same question about an edited file is a miss. A question over 64 tokens
 that long outweighs the question, so another question about the same text would
 look the same. Text outside a ``` block counts as question, so two questions
 about the same few lines pasted without one can still match: put pastes in a
-block.
+block. The model doesn't see letter case, accents or spacing either, so a
+question that differs from a stored one only in those (indentation in code,
+True vs true) is a miss, and `inline code` has to be the same exactly too.
 cache="refresh" skips the lookup and stores the new answer, cache="off" skips
 both. Hits have cache_status hit and cache_hit "semantic" (exact hits: "exact").
 

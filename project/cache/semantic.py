@@ -16,6 +16,9 @@ the numbers and operators in the rest (the model puts 17 + 25 closer to
 its code blocks is neither stored nor looked up: pasted text that long
 outweighs the question in the embedding, so another question about the same
 text would match it.
+The model doesn't see letter case, accents or spacing either, so a question
+that differs from the stored one only in those (an indented line of code, True
+vs true) is a miss, and `inline code` has to be the same exactly too.
 
 Needs Redis Stack running (docker compose up -d in this folder). REDIS_URL in
 .env points somewhere else; the default is redis://localhost:6379.
@@ -52,6 +55,7 @@ QUESTION_TOKENS = 64
 # A ``` code block: from a line that starts with ``` to the line that closes
 # it, or to the end of the text.
 _CODE_BLOCK = re.compile(r"^[ \t]*(`{3,})[^`\n]*$.*?(?:^[ \t]*\1`*[ \t\r]*$|\Z)", re.MULTILINE | re.DOTALL)
+_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
 _NUMBERS_AND_OPERATORS = re.compile(r"\d+(?:\.\d+)?|[-+*/%^=<>!&|~]")
 
 _cache = None
@@ -123,11 +127,14 @@ def _question(prompt: Prompt) -> str:
 
 
 def _exact(text):
-    """The parts of `text` a hit needs letter for letter: its code blocks, and
-    the numbers and operators in the rest, as the model barely tells them
-    apart ("What does print(2+3) output?" and print(2*3) are 0.021 apart)."""
+    """The parts of `text` a hit needs letter for letter: its code blocks and
+    `inline code`, and the numbers and operators in the rest, as the model
+    barely tells them apart ("What does print(2+3) output?" and print(2*3) are
+    0.021 apart)."""
     blocks = [match.group() for match in _CODE_BLOCK.finditer(text)]
-    return [blocks, _NUMBERS_AND_OPERATORS.findall(_CODE_BLOCK.sub(" ", text))]
+    rest = _CODE_BLOCK.sub(" ", text)
+    inline = [match.group() for match in _INLINE_CODE.finditer(rest)]
+    return [blocks, inline, _NUMBERS_AND_OPERATORS.findall(_INLINE_CODE.sub(" ", rest))]
 
 
 def _tokens(text):
@@ -162,8 +169,20 @@ def lookup(prompt: Prompt, model: str, settings: str = "") -> str | None:
     hits = _get_cache().check(
         prompt=question,
         filter_expression=Tag("scope") == _scope(prompt, model, settings),
+        num_results=5,  # variants the model reads the same are all as close, in any order
     )
-    return hits[0]["response"] if hits else None
+    for hit in hits:
+        if hit["prompt"] == prompt.text:  # asked before in these very words
+            return hit["response"]
+    if not hits:
+        return None
+    asked = hits[0]["prompt"]  # the stored question as it was asked
+    if _tokens(_question(Prompt(asked))) == _tokens(question):
+        # The model reads them the same, so they differ only in letter case, accents
+        # or spacing, which it can't see, and these can change the answer
+        # (indented code, True vs true).
+        return None
+    return hits[0]["response"]
 
 
 def store(prompt: Prompt, model: str, settings: str, answer: str) -> None:
@@ -172,7 +191,8 @@ def store(prompt: Prompt, model: str, settings: str, answer: str) -> None:
     if not question or _too_long(question):
         return
     _get_cache().store(
-        prompt=question,
+        prompt=prompt.text,  # as asked, so a lookup can tell it from the same words spaced or cased otherwise
+        vector=_get_vectorizer().embed(question),
         response=answer,
         filters={"scope": _scope(prompt, model, settings)},
     )
@@ -231,7 +251,7 @@ def _cli_list(args):
         )
     print(
         f"\n{len(entries)} entr{'y' if len(entries) == 1 else 'ies'} shown. "
-        "Same scope = same model, settings, system prompt, chunks, code blocks, numbers and operators."
+        "Same scope = same model, settings, system prompt, chunks, code, numbers and operators."
     )
 
 
