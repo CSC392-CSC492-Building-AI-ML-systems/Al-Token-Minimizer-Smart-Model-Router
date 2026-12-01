@@ -104,6 +104,9 @@ tildes. It preserves prose, comments, docstrings, strings, regexes, and template
 literals. Python uses ast/tokenize; JavaScript uses Tree-sitter. A rewrite must
 be shorter and preserve the parsed structure and literal tokens. Unknown
 languages, invalid/incomplete code, and blocks over 256 KB pass through unchanged.
+Python is checked by compiling it (nothing is run), JavaScript only by
+Tree-sitter's grammar: errors that only an engine reports, such as await outside
+an async function, are not detected, and such code is compacted.
 Comments stay next to the code they describe: a Python statement that contains
 one keeps its line breaks, and a comment on its own line stays in the block it
 is indented to.

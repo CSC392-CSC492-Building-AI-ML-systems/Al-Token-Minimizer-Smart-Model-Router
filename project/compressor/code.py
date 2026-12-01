@@ -276,7 +276,8 @@ def compress_code_blocks(text: str) -> str:
     Code in an indented fence, such as one in a list item, keeps the fence's
     indentation. Unknown languages, unfinished fences, invalid code, code
     indented less than its fence, and blocks over 256 KB pass through
-    unchanged. No user-provided code is executed.
+    unchanged. Python is invalid if it doesn't compile, JavaScript only if
+    Tree-sitter can't parse it. No user-provided code is executed.
     """
     # Markdown line boundaries are CR/LF. str.splitlines also splits characters
     # such as vertical tabs that may occur inside a source string literal.

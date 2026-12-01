@@ -241,6 +241,18 @@ def test_javascript_retains_asi_boundaries_and_fails_open(source):
     assert len(compressed) <= len(source)
 
 
+@pytest.mark.parametrize("source", [
+    "function load( ) {\n    const data = await   fetch( url );\n    return data;\n}\n",
+    "while (ready) {}\nbreak;\n\n",
+    "let  x = 1;\nlet  x = 2;\n",
+], ids=["await", "break", "duplicate-let"])
+def test_javascript_errors_only_an_engine_reports_are_compacted(source):
+    # Unlike Python, which must compile, JavaScript is checked by Tree-sitter's grammar only
+    compressed = contents(compress_code_blocks(fenced(source, "js")))
+    assert len(compressed) < len(source)
+    assert javascript_tree(compressed) == javascript_tree(source)
+
+
 def test_multiple_fences_only_change_supported_bodies():
     python = "def f():\n    return 42\n"
     javascript = "function f( ) {\n    return 42;\n}\n"
