@@ -8,6 +8,7 @@ Run from the project folder:
 
 import json
 import os
+import textwrap
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -119,6 +120,23 @@ def test_code_bug_check_reads_the_code_block():
     assert case.check(f"Here you go:\n```python\n{fixed}```\nThe range was one short.")[0]
     assert not case.check(f"```python\n{function['buggy']}```")[0]
     assert not case.check("Change the range to len(values) - window + 1.")[0]
+
+
+@pytest.mark.parametrize("item", ["1. ", "- "])
+def test_a_code_block_in_a_list_item_is_run_without_the_items_indentation(item):
+    # in Markdown the block is indented with the item it's in, not as part of the code
+    indent = " " * len(item)
+    function = cases.BUGGY_FUNCTIONS[0]
+    fixed = function["buggy"].replace(*function["fixed_line"])
+    reply = f"{item}The fix:\n\n{indent}```python\n{textwrap.indent(fixed, indent)}{indent}```\n"
+    assert cases.TESTS["code_bug_moving_average"].check(reply) == (True, "unit tests pass")
+
+    module = long_code.LONG_PY_MODULES[0]
+    source = module["source"].replace(*module["fixed_line"])
+    start = source.index(f"def {module['function']}(")
+    fixed = source[start:source.index("\n\n\n", start)]
+    reply = f"{item}The fix:\n\n{indent}```python\n{textwrap.indent(fixed, indent)}\n{indent}```\n"
+    assert cases.TESTS[f"long_{module['name']}"].check(reply) == (True, "unit tests pass")
 
 
 OWN_TESTS = '''

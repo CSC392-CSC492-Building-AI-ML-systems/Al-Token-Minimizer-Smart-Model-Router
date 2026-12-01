@@ -33,6 +33,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -513,6 +514,12 @@ def run_unit_tests(code, tests, timeout=10):
     return False, last_line[:200]
 
 
+def _code_defining(name, reply):
+    """The first code block in the reply that defines `name`, or None. A block in a
+    Markdown list item is indented with the item, so that indentation is taken off."""
+    return next((textwrap.dedent(b) for b in _CODE_BLOCK.findall(reply) if f"def {name}" in b), None)
+
+
 def code_bug(function):
     name = function["name"]
     question = (
@@ -522,8 +529,7 @@ def code_bug(function):
     )
 
     def check(reply):
-        blocks = _CODE_BLOCK.findall(reply)
-        code = next((b for b in blocks if f"def {name}" in b), None)
+        code = _code_defining(name, reply)
         if code is None:
             return False, f"no code block defining {name}"
         return run_unit_tests(code, function["tests"])
@@ -695,8 +701,7 @@ def long_code_bug(module):
     )
 
     def check(reply):
-        blocks = _CODE_BLOCK.findall(reply)
-        code = next((b for b in blocks if f"def {function}" in b), None)
+        code = _code_defining(function, reply)
         if code is None:
             return False, f"no code block defining {function}"
         return run_unit_tests(module["source"] + "\n\n" + code, module["tests"])
