@@ -336,3 +336,34 @@ def test_vertical_tab_inside_literal_does_not_close_markdown_fence():
     compressed = contents(compress_code_blocks(prompt))
     assert payload(compressed) == payload(source)
     assert ast.dump(ast.parse(compressed)) == ast.dump(ast.parse(source))
+
+
+@pytest.mark.parametrize("prompt", [
+    "~~~python\nx = (  # note\n    ~~~\n    y\n)\n~~~\nAfter.\n",
+    "~~~python\nx = (1 + \\\n     ~~~\n     y)  # note\n~~~\nAfter.\n",
+    "- Code:\n\n  ~~~python\n  x = (  # note\n      ~~~\n      y\n  )\n  ~~~\n- After.\n",
+    # In the item, the compacted line "    ~~~~" would be indented 1 space
+    "1. Code:\n\n   ~~~python\n   if ok:\n       x = [  # note\n               ~~~~\n               y,\n"
+    "       ]\n   ~~~\n2. After.\n",
+    "```js\nconst a = tag\n    ```\n`;\n```\nAfter.\n",
+    "~~~js\nconst a = (\n    ~~~\n    b\n);\n~~~\nAfter.\n",
+], ids=["python-brackets", "python-backslash", "python-list-item", "python-list-item-block", "js-template",
+        "js-brackets"])
+def test_code_that_would_close_its_fence_passes_through(prompt):
+    # Indented 4 spaces, the line of fence characters is code. Compacted, it
+    # would close the fence, and the code after it would be read as prose.
+    assert compress_code_blocks(prompt) == prompt
+    markdown = pytest.importorskip("markdown_it").MarkdownIt("commonmark")
+    assert [item.type for item in markdown.parse(prompt)].count("fence") == 1
+
+
+@pytest.mark.parametrize(("prompt", "expected"), [
+    ('1. Look:\n\n   ```python\n   s = """\n    ```\n   """\n   ```\n2. Next.\n', ['s = """\n', ""]),
+    # compacting would join the line into "x =(~~~y )", which closes nothing
+    ("1. Look:\n\n   ~~~python\n   x = (\n    ~~~\n   y)\n   ~~~\n2. Next.\n", ["x = (\n", ""]),
+], ids=["string", "joined"])
+def test_fence_closed_by_a_line_indented_from_its_list_item_passes_through(prompt, expected):
+    # The item's content starts at column 3, so a fence line indented 4 spaces closes the fence
+    assert compress_code_blocks(prompt) == prompt
+    markdown = pytest.importorskip("markdown_it").MarkdownIt("commonmark")
+    assert [item.content for item in markdown.parse(prompt) if item.type == "fence"] == expected

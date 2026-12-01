@@ -251,21 +251,31 @@ def _compress_block(source, language):
     return source
 
 
-def _compress_fenced(lines, indent, language):
+def _has_line(code, pattern):
+    return any(pattern.fullmatch(line.rstrip("\r\n")) for line in _LINES.findall(code))
+
+
+def _compress_fenced(lines, indent, language, closing):
     """Compress a fence's content lines as CommonMark reads them.
 
     CommonMark removes the opening fence's indentation from each content line,
     and a fence in a list item needs it to stay in the item, so it is removed
     before compressing and put back on every line. A nonblank line that does not
     start with that many spaces could end the item, so then nothing is changed.
+    Nor is it if, without that indentation, a line of the code or of the
+    compressed code matches closing. Compressing removes indentation that kept
+    such a line code, and in a list item the line can close the fence already:
+    its 3 spaces of indentation count from the item's content, not column 0.
     """
     prefix = " " * indent
     original = "".join(lines)
     if any(line.strip(" \r\n") and not line.startswith(prefix) for line in lines):
         return original
     source = "".join(line[indent:] if line.startswith(prefix) else line.lstrip(" ") for line in lines)
+    if _has_line(source, closing):
+        return original
     compressed = _compress_block(source, language)
-    if compressed == source:
+    if compressed == source or _has_line(compressed, closing):
         return original
     return "".join(prefix + line if line.strip("\r\n") else line for line in _LINES.findall(compressed))
 
@@ -275,7 +285,8 @@ def compress_code_blocks(text: str) -> str:
 
     Code in an indented fence, such as one in a list item, keeps the fence's
     indentation. Unknown languages, unfinished fences, invalid code, code
-    indented less than its fence, and blocks over 256 KB pass through
+    indented less than its fence, code with a line that could close its fence
+    before or after compressing, and blocks over 256 KB pass through
     unchanged. Python is invalid if it doesn't compile, JavaScript only if
     Tree-sitter can't parse it. No user-provided code is executed.
     """
@@ -300,6 +311,6 @@ def compress_code_blocks(text: str) -> str:
             break
         language = info.strip().split(maxsplit=1)[0].lower() if info.strip() else ""
         indent = len(lines[index]) - len(lines[index].lstrip(" "))
-        output.extend((lines[index], _compress_fenced(lines[index + 1:end], indent, language), lines[end]))
+        output.extend((lines[index], _compress_fenced(lines[index + 1:end], indent, language, closing), lines[end]))
         index = end + 1
     return "".join(output)

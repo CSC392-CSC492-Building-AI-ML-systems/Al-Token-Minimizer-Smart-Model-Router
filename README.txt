@@ -111,7 +111,9 @@ Comments stay next to the code they describe: a Python statement that contains
 one keeps its line breaks, and a comment on its own line stays in the block it
 is indented to.
 Code in an indented fence, such as one in a list item, keeps that indentation;
-code indented less than its fence passes through unchanged.
+code indented less than its fence passes through unchanged. So does code that
+has, or once compacted would have, a line CommonMark could read as its closing
+fence, such as ~~~ indented 4 spaces.
 Tool directives are treated conservatively. Source coordinates and source
 reflection are not preserved by whitespace compression; use none for tasks that
 depend on exact source layout. No prompt code is executed by the compressor.
