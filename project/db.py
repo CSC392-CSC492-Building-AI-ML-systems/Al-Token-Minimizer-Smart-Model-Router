@@ -366,7 +366,8 @@ class _Totals:
             if row[column] is not None:
                 self.latencies[name].append(row[column])
 
-        if row["cache_hit"] in self.cache_hits_by:
+        # only rows counted as hits above, so the two numbers add up
+        if row["cache_status"] == "hit" and row["cache_hit"] in self.cache_hits_by:
             self.cache_hits_by[row["cache_hit"]] += 1
 
     def summary(self):

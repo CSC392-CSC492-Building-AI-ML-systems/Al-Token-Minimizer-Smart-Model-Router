@@ -181,6 +181,18 @@ def test_cache_hits_are_counted_by_which_cache_answered(db_path):
     assert "2 exact, 1 semantic" in db.format_summary(summary)
 
 
+def test_hits_by_cache_adds_up_to_the_hits(db_path):
+    # the first semantic-cache version set cache_hit but had no cache_status column,
+    # so such a row counts as "unknown", not as a hit
+    add(db_path, cache_status=None, cache_hit="semantic")
+    add(db_path, cache_status="hit", cache_hit="exact")
+
+    cache = db.summarize_requests(db_path)["cache"]
+
+    assert cache["status_counts"]["hit"] == 1 and cache["status_counts"]["unknown"] == 1
+    assert cache["hits_by_cache"] == {"exact": 1, "semantic": 0}
+
+
 @pytest.mark.parametrize(
     "values",
     [[42.0], [10.0, 20.0], [5.0, 1.0, 3.0, 2.0, 4.0], [float(v * v % 97) for v in range(1, 60)]],
