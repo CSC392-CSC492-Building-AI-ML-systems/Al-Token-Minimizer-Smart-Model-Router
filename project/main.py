@@ -48,7 +48,23 @@ app = FastAPI(lifespan=lifespan)
 api_key = os.environ.get("GEMINI_API_KEY")
 if not api_key:
     raise RuntimeError("GEMINI_API_KEY not set, copy .env.example to .env and add your key")
-client = genai.Client(api_key=api_key)
+
+
+def _timeout_seconds():
+    """GEMINI_TIMEOUT_SECONDS from .env: how long one call to Gemini may take before
+    it fails as a timeout (504). Without a limit a call on a dead connection, e.g.
+    after the computer slept, would wait forever."""
+    seconds = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", "120"))
+    if seconds <= 0:
+        raise ValueError("GEMINI_TIMEOUT_SECONDS must be a positive number of seconds")
+    return seconds
+
+
+GEMINI_TIMEOUT_SECONDS = _timeout_seconds()
+client = genai.Client(
+    api_key=api_key,
+    http_options=genai.types.HttpOptions(timeout=int(GEMINI_TIMEOUT_SECONDS * 1000)),  # the SDK takes ms
+)
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
 model_package = ModelPackage(pricing=None, tokenizer=GeminiTokenCounter(client, model=MODEL))
 # soft_output_limit when the client doesn't send one. The limit is an opt-in

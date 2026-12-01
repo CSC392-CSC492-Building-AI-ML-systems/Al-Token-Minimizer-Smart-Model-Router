@@ -223,6 +223,28 @@ def test_real_sdk_timeout(monkeypatch, client):
     assert row["error_type"] == "APITimeoutError"
 
 
+def test_gemini_client_has_a_timeout():
+    # without one, a call on a dead connection (e.g. after the computer slept) waits forever
+    assert main.client._api_client._http_options.timeout == int(main.GEMINI_TIMEOUT_SECONDS * 1000)
+
+
+def test_timeout_comes_from_env(monkeypatch):
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", "30")
+    assert main._timeout_seconds() == 30
+
+
+def test_timeout_defaults_to_2_minutes(monkeypatch):
+    monkeypatch.delenv("GEMINI_TIMEOUT_SECONDS", raising=False)
+    assert main._timeout_seconds() == 120
+
+
+@pytest.mark.parametrize("value", ["0", "-5"])
+def test_timeout_must_be_positive(monkeypatch, value):
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", value)
+    with pytest.raises(ValueError):
+        main._timeout_seconds()
+
+
 def test_real_sdk_cant_connect(monkeypatch, client):
     def handler(request):
         raise httpx.ConnectError("no route", request=request)
