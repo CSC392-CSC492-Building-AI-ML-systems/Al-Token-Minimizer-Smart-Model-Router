@@ -199,11 +199,32 @@ def _compress_block(source, language):
     return source
 
 
+def _compress_fenced(lines, indent, language):
+    """Compress a fence's content lines as CommonMark reads them.
+
+    CommonMark removes the opening fence's indentation from each content line,
+    and a fence in a list item needs it to stay in the item, so it is removed
+    before compressing and put back on every line. A nonblank line that does not
+    start with that many spaces could end the item, so then nothing is changed.
+    """
+    prefix = " " * indent
+    original = "".join(lines)
+    if any(line.strip(" \r\n") and not line.startswith(prefix) for line in lines):
+        return original
+    source = "".join(line[indent:] if line.startswith(prefix) else line.lstrip(" ") for line in lines)
+    compressed = _compress_block(source, language)
+    if compressed == source:
+        return original
+    return "".join(prefix + line if line.strip("\r\n") else line for line in _LINES.findall(compressed))
+
+
 def compress_code_blocks(text: str) -> str:
     """Shorten supported fenced blocks, keeping prose and all fences intact.
 
-    Unknown languages, unfinished fences, invalid code, and blocks over 256 KB
-    pass through unchanged. No user-provided code is executed.
+    Code in an indented fence, such as one in a list item, keeps the fence's
+    indentation. Unknown languages, unfinished fences, invalid code, code
+    indented less than its fence, and blocks over 256 KB pass through
+    unchanged. No user-provided code is executed.
     """
     # Markdown line boundaries are CR/LF. str.splitlines also splits characters
     # such as vertical tabs that may occur inside a source string literal.
@@ -225,7 +246,7 @@ def compress_code_blocks(text: str) -> str:
             output.extend(lines[index:])
             break
         language = info.strip().split(maxsplit=1)[0].lower() if info.strip() else ""
-        source = "".join(lines[index + 1:end])
-        output.extend((lines[index], _compress_block(source, language), lines[end]))
+        indent = len(lines[index]) - len(lines[index].lstrip(" "))
+        output.extend((lines[index], _compress_fenced(lines[index + 1:end], indent, language), lines[end]))
         index = end + 1
     return "".join(output)

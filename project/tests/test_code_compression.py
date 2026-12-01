@@ -219,6 +219,44 @@ def test_long_fence_and_tilde_fences():
     assert len(result) < len(prompt)
 
 
+@pytest.mark.parametrize(("prompt", "expected"), [
+    ("1. My function:\n\n   ```js\n   function total( items ) {\n       return items.length;\n   }\n   ```\n"
+     "2. Why does it return undefined?\n",
+     "1. My function:\n\n   ```js\n   function total(items){\n   return items.length;\n   }\n   ```\n"
+     "2. Why does it return undefined?\n"),
+    ("- Install step:\n\n  ```js\n  const app = express( );\n  app.listen( 3000 );\n  ```\n"
+     "- Then open the browser.\n",
+     "- Install step:\n\n  ```js\n  const app = express();\n  app.listen(3000);\n  ```\n"
+     "- Then open the browser.\n"),
+    ("- Code:\n\n  ```python\n  def f():\n\n      return 1\n  ```\n- Done.\n",
+     "- Code:\n\n  ```python\n  def f ():\n   return 1 \n  ```\n- Done.\n"),
+], ids=["numbered", "bullet", "python"])
+def test_indented_fences_keep_their_indentation(prompt, expected):
+    result = compress_code_blocks(prompt)
+    assert result == expected
+    markdown = pytest.importorskip("markdown_it").MarkdownIt("commonmark")
+
+    def fences(text):
+        return [(item.info, item.content) for item in markdown.parse(text) if item.type == "fence"]
+
+    # The same code a fence at the top level compresses to
+    assert fences(result) == [
+        (info, contents(compress_code_blocks(fenced(content, info)))) for info, content in fences(prompt)
+    ]
+
+
+@pytest.mark.parametrize("prompt", [
+    # CommonMark ends the item at "def f():" or "const app", and compacting would indent them into it
+    "- Code:\n\n  ```python\ndef f():\n        return 1\n  ```\n- Done.\n",
+    "- Code:\n\n  ```js\nconst app = express( );\n  app.listen( 3000 );\n  ```\n- Done.\n",
+    # a fence isn't known to be in a list item, so also at the top level
+    "  ```python\ndef f():\n        return 1\n  ```\n",
+    "- Code:\n\n  ```js\n\tconst app = express( );\n  ```\n- Done.\n",
+], ids=["python-list-item", "js-list-item", "top-level", "tab"])
+def test_code_indented_less_than_its_fence_passes_through(prompt):
+    assert compress_code_blocks(prompt) == prompt
+
+
 def test_oversized_code_passes_through():
     prompt = fenced("# " + "x" * 256_000 + "\n")
     assert compress_code_blocks(prompt) == prompt
