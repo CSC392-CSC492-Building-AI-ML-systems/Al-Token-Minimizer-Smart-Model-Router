@@ -203,6 +203,24 @@ def init_db(db_path=None):
             time.sleep(0.05)
 
 
+def _run(db_path, work):
+    """Return work(conn) for a new connection.
+
+    If telemetry.db was deleted while the server runs, connecting makes a new,
+    empty file. Then the table is made again and work runs once more, so the
+    rows after that are still saved and the summary still answers.
+    """
+    try:
+        with closing(get_connection(db_path)) as conn:
+            return work(conn)
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+    init_db(db_path)
+    with closing(get_connection(db_path)) as conn:
+        return work(conn)
+
+
 def insert_request(record, db_path=None):
     """Insert one request row and return its request_id.
 
@@ -231,9 +249,11 @@ def insert_request(record, db_path=None):
         f"INSERT INTO requests ({', '.join(names)}) "
         f"VALUES ({', '.join('?' for _ in names)})"
     )
-    with closing(get_connection(db_path)) as conn:
+    def insert(conn):
         conn.execute(sql, [row[name] for name in names])
         conn.commit()
+
+    _run(db_path, insert)
     return row["request_id"]
 
 
@@ -287,16 +307,17 @@ def fetch_requests(
         sql += " LIMIT ?"
         params.append(int(limit))
 
-    with closing(get_connection(db_path)) as conn:
-        return [dict(row) for row in conn.execute(sql, params)]
+    return _run(db_path, lambda conn: [dict(row) for row in conn.execute(sql, params)])
 
 
 def delete_request(request_id, db_path=None):
     """Delete the row with this request_id. Returns how many rows were deleted (0 or 1)."""
-    with closing(get_connection(db_path)) as conn:
+    def delete(conn):
         cursor = conn.execute("DELETE FROM requests WHERE request_id = ?", (request_id,))
         conn.commit()
         return cursor.rowcount
+
+    return _run(db_path, delete)
 
 
 def summarize_requests(db_path=None, model=None, status=None, since=None, until=None):
@@ -317,12 +338,14 @@ def summarize_requests(db_path=None, model=None, status=None, since=None, until=
     ]
     sql = f"SELECT {', '.join(columns)} FROM requests{where}"
 
-    overall, per_model = _Totals(), {}
-    with closing(get_connection(db_path)) as conn:
+    def add_up(conn):
+        overall, per_model = _Totals(), {}
         for row in conn.execute(sql, params):
             overall.add(row)
             per_model.setdefault(row["model"], _Totals()).add(row)
+        return overall, per_model
 
+    overall, per_model = _run(db_path, add_up)
     summary = overall.summary()
     summary["by_model"] = [
         {"model": name, **totals.summary()}

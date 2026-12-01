@@ -66,6 +66,22 @@ def test_empty_db(db_path):
     assert summary["by_model"] == []
 
 
+@pytest.mark.parametrize("first", ["save", "summary"])
+def test_db_deleted_while_the_server_runs(db_path, client, first):
+    # deleting telemetry.db is the obvious way to start the numbers over
+    add(db_path, 0)
+    db_path.unlink()
+
+    if first == "summary":
+        assert client.get("/telemetry/summary").json()["requests"] == 0
+    request_id = add(db_path, 1)
+
+    assert [row["request_id"] for row in db.fetch_requests(db_path)] == [request_id]
+    response = client.get("/telemetry/summary")
+    assert response.status_code == 200
+    assert response.json()["requests"] == 1
+
+
 def test_cache_summary_distinguishes_lookups_from_bypasses(db_path):
     for minute, status in enumerate((None, "off", "disabled", "miss", "hit", "hit", "refresh")):
         add(db_path, minute, cache_status=status, total_tokens=0 if status == "hit" else 12)
