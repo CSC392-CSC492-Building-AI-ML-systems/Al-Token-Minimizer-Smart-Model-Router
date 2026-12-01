@@ -233,6 +233,8 @@ def test_number_check_does_not_accept_a_correct_intermediate_value():
     ("control_short", "22.2 Celsius, from 72 Fahrenheit"),
     ("control_short", "22.2 C (72 F)"),
     ("control_short", "22.2℃ (72℉)"),
+    # a range: the hyphen after a number isn't a minus sign
+    ("control_short", "Roughly 22.0-22.2°C (from 72°F)"),
 ])
 def test_number_check_grades_the_answer_written_as_the_question_asks(name, reply):
     assert cases.TESTS[name].check(reply)[0]
