@@ -206,7 +206,8 @@ def report(summary, results):
     if failed:
         compared = max(summary[mode]["compared"] for mode in modes)  # the same in every mode that answered any
         silent = [mode for mode in modes if summary[mode]["failed"] == summary[mode]["requests"]]
-        but = f" but {', '.join(silent)}, which answered none" if 0 < len(silent) < len(modes) else ""
+        # quoted, since one mode is called none
+        but = f" but {', '.join(map(repr, silent))}, which answered no questions" if 0 < len(silent) < len(modes) else ""
         questions = len({r["question"] for r in results})
         lines.append(f"over the {compared} of {questions} questions answered in every mode{but}")
         lines.append(f"failed requests: {failed}")

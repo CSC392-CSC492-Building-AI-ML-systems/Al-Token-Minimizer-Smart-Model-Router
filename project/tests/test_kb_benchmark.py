@@ -1,5 +1,6 @@
 """kb.benchmark's doc sets, answer check and summary, without Gemini calls."""
 
+import json
 import os
 import signal
 import time
@@ -75,7 +76,7 @@ def test_the_report_has_no_averages_for_a_mode_whose_requests_all_failed():
     }
     assert lines[6].split() == ["correct", "2/2", "0/0"]
     # whole answered none, so it doesn't take chunks' questions away (none was answered in every mode)
-    assert lines[7:] == ["over the 2 of 2 questions answered in every mode but whole, which answered none",
+    assert lines[7:] == ["over the 2 of 2 questions answered in every mode but 'whole', which answered no questions",
                          "failed requests: {'whole': 2}",
                          "  whole  upstream_error   q1",
                          "  whole  upstream_error   q2"]
@@ -222,3 +223,28 @@ def test_a_limit_runs_only_the_first_questions(results_dir, monkeypatch):
     assert summary["whole"]["requests"] == 2
     (run_dir,) = results_dir.iterdir()
     assert len((run_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()) == 4
+
+
+def test_a_run_saves_which_requests_failed(results_dir, monkeypatch):
+    # every request of the none mode times out
+    def ask(main, question, mode, whole, index, retries, backoff):
+        if mode == "none":
+            record = SimpleNamespace(status="timeout", input_tokens_reported=None, output_tokens=None,
+                                     thought_tokens=None, total_tokens=None, latency_total_ms=120000.0)
+            return "", record, 0.0
+        record = SimpleNamespace(status="ok", input_tokens_reported=10, output_tokens=2, thought_tokens=None,
+                                 total_tokens=12, latency_total_ms=5.0)
+        return "an answer", record, 0.0
+
+    monkeypatch.setattr(benchmark, "ask", ask)
+    benchmark.run("zorbit", modes=("none", "whole"), limit=2, delay=0)
+
+    _, cases = benchmark.DOC_SETS["zorbit"]
+    (run_dir,) = results_dir.iterdir()
+    report = (run_dir / "report.txt").read_text(encoding="utf-8").splitlines()
+    assert report[7:] == ["over the 2 of 2 questions answered in every mode but 'none', which answered no questions",
+                          "failed requests: {'none': 2}",
+                          *(f"  {'none':<6} {'timeout':<16} {question}" for question, _ in cases[:2])]
+    summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))["summary"]
+    assert {mode: (row["requests"], row["failed"], row["compared"]) for mode, row in summary.items()} == {
+        "none": (2, 2, 0), "whole": (2, 0, 2)}
