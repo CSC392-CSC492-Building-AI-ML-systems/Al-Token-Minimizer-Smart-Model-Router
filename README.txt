@@ -234,6 +234,13 @@ With cache="use", an exact miss then looks for an earlier question that means
 the same (bge-small embeddings, stored in Redis) and returns its answer without
 calling Gemini. The same model, system prompt, chunks, stages and soft output
 limit are needed for a hit; only the question is compared by meaning.
+Code in ``` blocks isn't compared by meaning but has to be the same exactly, so
+the same question about an edited file is a miss. A question over 64 tokens
+(about 45 words) without its code blocks skips the semantic cache: pasted text
+that long outweighs the question, so another question about the same text would
+look the same. Text outside a ``` block counts as question, so two questions
+about the same few lines pasted without one can still match: put pastes in a
+block.
 cache="refresh" skips the lookup and stores the new answer, cache="off" skips
 both. Hits have cache_status hit and cache_hit "semantic" (exact hits: "exact").
 

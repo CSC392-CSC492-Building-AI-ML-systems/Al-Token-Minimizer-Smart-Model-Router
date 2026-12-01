@@ -9,7 +9,11 @@ Only the question (prompt.text) is embedded and compared. A hit also needs the
 same model, system prompt, knowledge-base chunks and `settings` (a string for
 anything else that changes the answer, like the compression stages and the
 output limit), so a changed document or system prompt never returns an old
-answer. Pass the prompt from before compression.
+answer. Pass the prompt from before compression. Code in ``` blocks is left
+out of the embedding and has to be the same exactly, like the chunks. A
+question over QUESTION_TOKENS without its code blocks is neither stored nor
+looked up: pasted text that long outweighs the question in the embedding, so
+another question about the same text would match it.
 
 Needs Redis Stack running (docker compose up -d in this folder). REDIS_URL in
 .env points somewhere else; the default is redis://localhost:6379.
@@ -25,7 +29,9 @@ To see what's in the cache, from the project folder:
 
 import argparse
 import hashlib
+import json
 import os
+import re
 import time
 
 from compressor.pipeline import Prompt
@@ -34,6 +40,14 @@ EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 DEFAULT_DISTANCE_THRESHOLD = 0.1  # cosine distance, about similarity 0.9 and up; tune with the benchmark
 DEFAULT_TTL_SECONDS = 5 * 60 * 60  # entries expire after 5 hours, unless .env says otherwise
 CACHE_NAME = "semantic_cache"  # Redis index name, and the prefix of every key
+# Longest question cached, in the model's tokens with its start and end marks.
+# The more text around a question, the less another question moves its vector:
+# after the same paste, two questions were 0.004 apart at 111 tokens, 0.049 at 74.
+QUESTION_TOKENS = 64
+
+# A ``` code block: from a line that starts with ``` to the line that closes
+# it, or to the end of the text.
+_CODE_BLOCK = re.compile(r"^[ \t]*(`{3,})[^`\n]*$.*?(?:^[ \t]*\1`*[ \t\r]*$|\Z)", re.MULTILINE | re.DOTALL)
 
 _cache = None
 _vectorizer = None  # kept apart from _cache, so a failed Redis connection doesn't reload the model
@@ -99,21 +113,46 @@ def warm_up() -> None:
 
 
 def _question(prompt: Prompt) -> str:
-    return " ".join(prompt.text.split())
+    """What the model embeds: prompt.text without its code blocks."""
+    return " ".join(_CODE_BLOCK.sub(" ", prompt.text).split())
+
+
+def _exact(text):
+    """The parts of `text` a hit needs letter for letter: its code blocks."""
+    return [match.group() for match in _CODE_BLOCK.finditer(text)]
+
+
+def _tokens(text):
+    """The token ids the embedding model reads for `text`, its start and end
+    marks included, up to one more than QUESTION_TOKENS."""
+    model = _get_vectorizer()._client  # the SentenceTransformer that embeds for redisvl
+    return model.tokenizer(text, truncation=True, max_length=QUESTION_TOKENS + 1)["input_ids"]
+
+
+def _too_long(question):
+    """Whether `question` is over QUESTION_TOKENS. In a longer one the question
+    is a small part of what's embedded (a pasted text, then a question about
+    it), so another question after the same text, or the same question after
+    an edited one, would match it."""
+    return len(_tokens(question)) > QUESTION_TOKENS
 
 
 def _scope(prompt: Prompt, model: str, settings: str = "") -> str:
-    """Hash of everything but the question that changes the answer."""
-    parts = [model, settings, prompt.system or ""] + [f"{c.source}\n{c.text}" for c in prompt.context]
-    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+    """Hash of everything but the question's meaning that changes the answer."""
+    chunks = [[c.source, c.text] for c in prompt.context]
+    parts = [model, settings, prompt.system or "", chunks, _exact(prompt.text)]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
 def lookup(prompt: Prompt, model: str, settings: str = "") -> str | None:
     """The answer stored for a prompt that means the same, or None."""
     from redisvl.query.filter import Tag
 
+    question = _question(prompt)
+    if not question or _too_long(question):  # (no question: nothing but code blocks)
+        return None
     hits = _get_cache().check(
-        prompt=_question(prompt),
+        prompt=question,
         filter_expression=Tag("scope") == _scope(prompt, model, settings),
     )
     return hits[0]["response"] if hits else None
@@ -121,8 +160,11 @@ def lookup(prompt: Prompt, model: str, settings: str = "") -> str | None:
 
 def store(prompt: Prompt, model: str, settings: str, answer: str) -> None:
     """Save `answer` for `prompt`. Only store successful replies."""
+    question = _question(prompt)
+    if not question or _too_long(question):
+        return
     _get_cache().store(
-        prompt=_question(prompt),
+        prompt=question,
         response=answer,
         filters={"scope": _scope(prompt, model, settings)},
     )
@@ -179,11 +221,17 @@ def _cli_list(args):
             f"{_ago(now - entry['inserted_at']):>5} {expires:>8}  {(entry['scope'] or '')[:8]:<8}  "
             f"{_short(entry['prompt'], 50):<50}  {_short(entry['response'], 60)}"
         )
-    print(f"\n{len(entries)} entr{'y' if len(entries) == 1 else 'ies'} shown. Same scope = same model, system prompt and chunks.")
+    print(
+        f"\n{len(entries)} entr{'y' if len(entries) == 1 else 'ies'} shown. "
+        "Same scope = same model, settings, system prompt, chunks and code blocks."
+    )
 
 
 def _cli_check(args):
-    question = " ".join(args.question.split())
+    question = _question(Prompt(args.question))  # what a lookup compares
+    if not question:
+        print("There is no question to compare, only code blocks.")
+        return
     hits = _get_cache().check(prompt=question, num_results=args.limit, distance_threshold=2.0)
     if not hits:
         print("The cache is empty.")

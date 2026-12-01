@@ -20,6 +20,8 @@ from cache import semantic  # noqa: E402
 from compressor.pipeline import Chunk, Prompt  # noqa: E402
 from response_cache import ResponseCache  # noqa: E402
 
+real_lookup, real_store = semantic.lookup, semantic.store  # conftest swaps these for fakes in every test
+
 
 @pytest.fixture(autouse=True)
 def temp_db(monkeypatch, tmp_path):
@@ -209,6 +211,95 @@ def test_a_broken_cache_still_answers(monkeypatch, client):
 
     assert response.status_code == 200
     assert response.json()["text"] == "from gemini"
+
+
+# ---------------------------------------------------------------- lookup and store
+
+
+class FakeModel:
+    """Reads text like bge-small: start and end marks around the words, no
+    letter case or whitespace, and at most max_seq_length tokens."""
+
+    max_seq_length = 512
+
+    def tokenizer(self, text, truncation=False, max_length=None):
+        ids = ["[CLS]", *text.lower().split(), "[SEP]"]
+        if truncation and len(ids) > max_length:
+            ids = ids[: max_length - 1] + ["[SEP]"]
+        return {"input_ids": ids}
+
+
+class FakeRedisCache:
+    """Stands in for redisvl's SemanticCache: a check finds every entry in the
+    scope (newest first), as if they all meant the same."""
+
+    def __init__(self):
+        self.entries = []
+
+    def check(self, prompt, filter_expression=None, **kwargs):
+        scope = str(filter_expression)
+        return [
+            {"prompt": text, "response": response, "vector_distance": "0"}
+            for text, response, filters in reversed(self.entries) if filters["scope"] in scope
+        ]
+
+    def store(self, prompt, response, filters=None, **kwargs):
+        self.entries.append((prompt, response, filters))
+
+
+@pytest.fixture
+def redis_cache(monkeypatch):
+    cache = FakeRedisCache()
+    monkeypatch.setattr(semantic, "_cache", cache)
+    monkeypatch.setattr(semantic, "_vectorizer", SimpleNamespace(_client=FakeModel()))
+    return cache
+
+
+def test_a_stored_answer_is_found(redis_cache):
+    real_store(Prompt("How do I reset my password?"), "m", "", "the answer")
+
+    assert real_lookup(Prompt("how can I reset my password"), "m") == "the answer"
+    assert real_lookup(Prompt("How do I reset my password?"), "other model") is None
+
+
+def test_a_question_over_question_tokens_is_not_cached(redis_cache):
+    # Well under the 512 tokens bge-small reads, but a paste this long outweighs
+    # the question: different questions after the same 150 words were 0.002 apart
+    paste = " ".join(f"word{i}" for i in range(100))
+    real_store(Prompt(paste + "\nExplain this."), "m", "", "the answer")
+    assert redis_cache.entries == []
+
+    then = Prompt(paste + "\nFind the bugs in this.")
+    redis_cache.store(paste + "\nExplain this.", "the answer", {"scope": semantic._scope(then, "m")})  # stored before
+    assert real_lookup(then, "m") is None
+
+
+def test_a_question_of_up_to_question_tokens_is_cached(redis_cache):
+    words = ["word"] * (semantic.QUESTION_TOKENS - 2)  # QUESTION_TOKENS with the two marks
+
+    real_store(Prompt(" ".join(words)), "m", "", "the answer")
+    real_store(Prompt(" ".join(words + ["more"])), "m", "", "another answer")
+
+    assert [answer for _, answer, _ in redis_cache.entries] == ["the answer"]
+
+
+def test_code_blocks_are_compared_exactly_and_the_rest_by_meaning(redis_cache):
+    # The block is left out of the embedding, so it doesn't count toward
+    # QUESTION_TOKENS or outweigh the question; an edited one is a miss
+    code = "```python\n" + "\n".join(f"total += prices[{i}]" for i in range(100)) + "\n```"
+    real_store(Prompt("What does this add up?\n" + code), "m", "", "the answer")
+
+    assert real_lookup(Prompt("What does this code add up?\n\n" + code), "m") == "the answer"
+    assert real_lookup(Prompt("What does this add up?\n" + code.replace("[7]", "[8]")), "m") is None
+
+
+def test_a_prompt_of_only_code_blocks_is_not_cached(redis_cache):
+    code = Prompt("```python\nprint(1)\n```")
+
+    real_store(code, "m", "", "the answer")
+
+    assert redis_cache.entries == []
+    assert real_lookup(code, "m") is None
 
 
 # ---------------------------------------------------------------- scope
