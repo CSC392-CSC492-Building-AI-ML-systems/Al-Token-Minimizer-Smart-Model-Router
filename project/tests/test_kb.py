@@ -2,12 +2,13 @@
 
 import runpy
 import sys
+import time
 import warnings
 
 import pytest
 
 from kb import embed, evaluate, load, retrieve
-from kb.chunk import CHUNKERS, DEFAULT_STRATEGY, blocks, units
+from kb.chunk import CHUNKERS, DEFAULT_STRATEGY, blocks, count_tokens, units
 from kb.evaluate import check_cases
 
 
@@ -24,11 +25,47 @@ LONG_CODE = "def summarize(items):\n" + "".join(
 
 
 @pytest.mark.parametrize("fence", ["```", "~~~"])
-def test_a_long_code_block_stays_whole_with_its_lines(fence):
-    # a ~~~ block was read as prose: split at its blank lines, and on words with its line breaks lost
+def test_a_code_block_longer_than_a_chunk_is_split_between_lines(fence):
+    # it was one piece however long. Each piece has the block's fences, so it's a code block too
     code = f"{fence}python\n{LONG_CODE}{fence}"
     page = f"# Totals\n\nHow the totals are computed:\n\n{code}\n\nThat is all."
-    assert units(page, max_tokens=200) == ["# Totals\n\nHow the totals are computed:", code, "That is all."]
+    first, *pieces, last = units(page, max_tokens=200)
+    assert (first, last) == ("# Totals\n\nHow the totals are computed:", "That is all.")
+    assert [count_tokens(piece) for piece in pieces] == [200, 48]  # the fences count too
+    assert all(piece.startswith(f"{fence}python\n") and piece.endswith(f"\n{fence}") for piece in pieces)
+    assert [line for piece in pieces for line in piece.split("\n")[1:-1]] == LONG_CODE.splitlines()
+    # one that fits stays whole
+    assert units(page, max_tokens=count_tokens(code)) == [first, code, last]
+
+
+def test_a_code_line_longer_than_a_piece_is_split_on_words():
+    # like a paragraph between two ~ heading underlines, which Markdown reads as code: a 453-word chunk
+    words = [f"word{i}" for i in range(450)]
+    pieces = units(f"Title\n~~~~~\n\n{' '.join(words)}\n\nNext\n~~~~~~", max_tokens=200)
+    assert pieces == ["Title",
+                      "~~~~~\n\n" + " ".join(words[:198]) + "\n~~~~~~",
+                      "~~~~~\n" + " ".join(words[198:396]) + "\n~~~~~~",
+                      "~~~~~\n" + " ".join(words[396:]) + "\n\nNext\n~~~~~~"]
+
+
+@pytest.mark.parametrize("paragraphs", [0, 3], ids=["alone", "with text after it"])
+@pytest.mark.parametrize("closing", ["", "\n```"], ids=["never closed", "closed"])
+def test_an_opening_line_longer_than_a_piece_is_split_on_words(paragraphs, closing):
+    # a line of text that starts with ``` is a fence, as Markdown reads it. Alone, its block was one piece
+    # of any length, and with text after it, every piece was a copy of the line and a word of the text
+    code = "``` " + " ".join(f"word{i}" for i in range(450)) + "".join([f"\n\n{PUSH}"] * paragraphs)
+    first, *later = units(f"Intro.\n\n{code}{closing}", max_tokens=200)[1:]
+    assert all(count_tokens(piece) <= 200 and piece.endswith(closing) for piece in [first, *later])
+    assert all(piece.startswith("``` word0\n") for piece in later)  # only the fence and the word after it
+    kept = [first] + [piece.removeprefix("``` word0\n") for piece in later]
+    assert " ".join(piece.removesuffix(closing) for piece in kept).split() == code.split()
+
+
+def test_later_pieces_of_a_code_block_repeat_only_its_fence_and_language():
+    code = f"```python title=totals.py\n{LONG_CODE}```"
+    first, second = units(code, max_tokens=200)
+    assert first.startswith("```python title=totals.py\n") and second.startswith("```python\n")
+    assert [line for piece in (first, second) for line in piece.split("\n")[1:-1]] == LONG_CODE.splitlines()
 
 
 @pytest.mark.parametrize("outer", ["~~~", "````"])
@@ -64,15 +101,110 @@ def test_how_a_code_block_starts_and_ends(text, expected):
     assert blocks(text) == expected
 
 
+def test_a_backtick_block_thats_never_closed_runs_to_the_end_of_the_page():
+    # as in Markdown: a page that forgot its last closing fence had that code read as text, and a long
+    # block split on words, with its line breaks lost
+    assert blocks("Intro.\n\n```\nx = 1\n\ny = 2") == [("Intro.", False), ("```\nx = 1\n\ny = 2", True)]
+    pieces = units(f"Intro.\n\n```python\n{LONG_CODE}", max_tokens=200)[1:]
+    assert all(piece.startswith("```python\n") and count_tokens(piece) <= 200 for piece in pieces)
+    assert [line for piece in pieces for line in piece.split("\n")[1:]] == LONG_CODE.splitlines()
+
+
+@pytest.mark.parametrize("line", [
+    "```js``` marks inline code; a fence needs its own line.",
+    "``` starts a code block, and `~~~` does too.",
+], ids=["inline code", "a backtick later on"])
+def test_a_backtick_line_with_another_backtick_on_it_is_text(line):
+    # as in Markdown, it's inline code, not a fence: the rest of the page was one code block, its headings
+    # lines of code, and every piece of it started with a copy of the line
+    text = f"{line}\n\n# Next\n\nSome text after it."
+    assert blocks(text) == [(line, False), ("# Next", False), ("Some text after it.", False)]
+
+
+def test_a_long_run_of_backticks_takes_no_longer_than_its_length():
+    # a page's lines are matched against the fence pattern while the server waits: one line of a page's
+    # largest size (kb.manage.MAX_PAGE_CHARS) that ran ` to near its end took about 5 s
+    line = "`" * 199_998 + "x`"
+    start = time.perf_counter()
+    assert blocks(line) == [(line, False)]
+    assert time.perf_counter() - start < 0.5
+
+
 @pytest.mark.parametrize("text, expected", [
-    ("Intro.\n\n```\nx = 1\n\ny = 2", [("Intro.", False), ("```\nx = 1", False), ("y = 2", False)]),
+    ("Notes.\n\n~~~~~~~~~~\n\n```python\nx = 1\n\ny = 2\n```\n\n~~~\nz = 3\n\n~~~\n\nThe end.",
+     [("Notes.", False), ("~~~~~~~~~~", False), ("```python\nx = 1\n\ny = 2\n```", True),
+      ("~~~\nz = 3\n\n~~~", True), ("The end.", False)]),
     ("Install\n~~~~~~~\n\nRun it.\n\nUse\n~~~\n\nCall it.",
      [("Install\n~~~~~~~", False), ("Run it.", False), ("Use\n~~~", False), ("Call it.", False)]),
-], ids=["backticks", "underlines"])
-def test_a_fence_thats_never_closed_doesnt_start_a_code_block(text, expected):
-    # like the ~ underlines of a text page, the first one the longest: the rest of the page was one
-    # code block, and code blocks are never split, however long
+], ids=["separator", "underlines, the first the longest"])
+def test_a_tilde_fence_thats_never_closed_is_a_line_of_text(text, expected):
+    # like a lone separator line: the rest of the page was read as text, its ``` blocks too
     assert blocks(text) == expected
+
+
+def test_a_long_code_block_after_a_lone_separator_keeps_its_line_breaks():
+    # it was read as text, split on words onto one line and cut mid-statement
+    code = f"```python\n{LONG_CODE}```"
+    page = f"Intro text.\n\n{'~' * 20}\n\nMore text.\n\n{code}"
+    assert blocks(page) == [("Intro text.", False), ("~" * 20, False), ("More text.", False), (code, True)]
+    pieces = units(page, max_tokens=200)[3:]
+    assert [line for piece in pieces for line in piece.split("\n")[1:-1]] == LONG_CODE.splitlines()
+
+
+@pytest.mark.parametrize("text", [
+    "Intro.\n\n~~~\nx = 1\n~~~python\n\nAfter.",
+    "Notes.\n\n~~~~~~~~~~\n\n~~~~~~~~~~ Part two ~~~~~~~~~~\n\nThe end.",
+], ids=["next block's fence", "decorated heading"])
+def test_a_line_of_tildes_with_text_after_it_doesnt_close_a_fence(text):
+    # so a fence with only such lines after it is never closed, and is a line of text
+    assert blocks(text) == [(paragraph, False) for paragraph in text.split("\n\n")]
+
+
+RETRIES = ("The client library retries a request when the server answers with a rate limit error, "
+           "waiting a little longer each time before it gives up and reports the failure. ") * 3
+PUSH = ("Push the image to the registry before you deploy, because the cluster pulls it from there "
+        "and a missing tag makes every new pod fail to start until someone notices. ") * 3
+
+
+def rst_page(*titles):
+    """A text page with its section titles underlined with ~, as RST does."""
+    sections = [f"{title}\n{'~' * len(title)}\n\n" + "\n\n".join([RETRIES] * (6 if i else 2))
+                for i, title in enumerate(titles)]
+    return "\n\n".join(["Client guide\n============", *sections])
+
+
+def steps_page(text_after_fences):
+    """A Markdown page of ~~~ blocks under a heading with a short ~ underline."""
+    steps = [f"Step {n}:\n\n~~~\nrun_step --number {n} --verbose\nrun_check --number {n}\n~~~\n"
+             + (f"That runs step {n}.\n" if text_after_fences else "") + "\n" + "\n\n".join([RETRIES] * 3) + "\n"
+             for n in range(1, 6)]
+    return "API\n~~~\n\nIntro text for the page.\n\n" + "\n".join(steps)
+
+
+AFTER_EXAMPLE = "\n\n" + "\n\n".join([PUSH] * 6) + "\n\nA whole example:\n~~~\n```python\nprint(1)\n```\n~~~\n"
+
+
+@pytest.mark.parametrize("page", [
+    rst_page("Usage", "Installation", "Retries", "Logging"),
+    rst_page("Installation", "Usage", "Retries", "Configuration"),
+    # these broke rules that tell ~ underlines from ~~~ fences by the lines around them
+    steps_page(text_after_fences=False),
+    steps_page(text_after_fences=True),
+    "To start a code block, type three backticks and the language:\n~~~\n\n```python\n~~~" + AFTER_EXAMPLE,
+    "Or:\n~~~\n```python\n~~~" + AFTER_EXAMPLE,
+    "# Deploying\n\nBuild the image:\n~~~\n\ndocker build -t app .\n~~~\nThen push it.\n\n"
+    + "\n\n".join([PUSH] * 6) + "\n\nRun it:\n~~~\ndocker run app\n~~~\n",
+    # a line of text that starts with ```: inline code, or a long opening line
+    "```fetch()``` returns a promise " + " ".join(["word"] * 250) + "\n\n" + "\n\n".join([PUSH] * 10),
+    "``` " + " ".join(["word"] * 230) + "\n\n" + "\n\n".join([PUSH] * 3),
+], ids=["rst, a later underline longer", "rst, the last underline longest", "steps", "steps, text after fences",
+        "fence example, blank line", "fence example", "deploying", "inline code", "long opening line"])
+@pytest.mark.parametrize("strategy", list(CHUNKERS))
+def test_no_chunk_is_over_max_tokens_whatever_the_fence_lines_mean(strategy, page, fake_model):
+    # Markdown reads two lines of ~ as a code block's fences, heading underlines too, and code blocks
+    # weren't split: whole sections were one chunk of 525 or 1225 words. Then every piece of a split
+    # block repeated its whole opening line, even a long line of text: chunks of 232 or 255 words
+    assert max(count_tokens(chunk) for chunk in CHUNKERS[strategy](max_tokens=200).split(page)) <= 200
 
 
 @pytest.fixture

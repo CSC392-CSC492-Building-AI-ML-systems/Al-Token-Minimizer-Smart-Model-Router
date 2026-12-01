@@ -163,10 +163,13 @@ server worker. The same actions are API endpoints (kb/manage.py does the work):
     GET    /kb/status           "ready", "rebuilding" or "error", and up_to_date
     GET    /kb/search?q=...&k=3 the chunks /ask would add, without calling Gemini
 
-Pages are chunked as Markdown: a code block, from a line starting with ``` or
-~~~ to a line of only the same character (at least as many), is never split,
-however long. A fence that's never closed is read as text. So in a text page,
-what's between two lines of ~~~ (section separators, say) stays in one chunk.
+Pages are chunked as Markdown: a code block, from a line starting with ``` (and
+no other ` on it) or ~~~ to a line of only the same character (at least as
+many), keeps its blank lines and line breaks, and is split between lines only
+when it's longer than a chunk, each piece keeping its fences. A ``` block
+that's never closed runs to the end of the page; a ~~~ line that's never closed
+is text. So in a text page, what's between two lines of ~ (separators or
+heading underlines) is read as code, as Markdown reads it.
 
 The first KB request after the server starts loads the embedding model, a few
 seconds. Other commands, from the project folder:
