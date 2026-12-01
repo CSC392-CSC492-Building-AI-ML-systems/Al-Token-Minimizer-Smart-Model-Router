@@ -104,6 +104,8 @@ if __name__ == "__main__":
     parser.add_argument("-k", type=int, default=3)
     parser.add_argument("--misses", action="store_true", help="also list the questions each strategy missed")
     args = parser.parse_args()
+    if args.k < 1:  # 0 would score 0%, and -1 count every chunk but the worst match (100%)
+        parser.error("-k must be at least 1")
     check_cases()
     print(f"{len(CASES)} questions, top {args.k} chunks\n")
     print(f"{'strategy':<9} {'recall@' + str(args.k):>9} {'MRR':>6} {'tokens':>7}")

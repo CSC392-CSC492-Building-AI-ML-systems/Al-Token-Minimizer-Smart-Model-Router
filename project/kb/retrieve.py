@@ -63,6 +63,8 @@ if __name__ == "__main__":
     parser.add_argument("--strategy", choices=list(CHUNKERS), default=DEFAULT_STRATEGY)
     parser.add_argument("-k", type=int, default=3)
     args = parser.parse_args()
+    if args.k < 1:  # 0 would show no chunks, and -1 every chunk but the worst match
+        parser.error("-k must be at least 1")
     question = " ".join(args.question) or "How do I read a query parameter?"
     print(f"Q: {question}  ({args.strategy} chunks)\n")
     for hit in retrieve(question, k=args.k, strategy=args.strategy):
