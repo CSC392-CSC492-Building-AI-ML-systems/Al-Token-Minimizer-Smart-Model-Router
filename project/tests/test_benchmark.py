@@ -196,6 +196,15 @@ def test_numbers_in():
     assert cases.numbers_in("Total: $1,234.50 (was -3)") == [1234.5, -3.0]
 
 
+def test_numbers_in_removes_only_thousands_separators():
+    assert cases.numbers_in("1,234,567.89 or -15,035") == [1234567.89, -15035.0]
+    # any other comma ends the number: a list, or a decimal comma
+    assert cases.numbers_in("1,2 and 3") == [1.0, 2.0, 3.0]
+    assert cases.numbers_in("150,35 $") == [150.0, 35.0]
+    assert cases.numbers_in("1,2345 or 1234,567") == [1.0, 2345.0, 1234.0, 567.0]
+    assert not cases.TESTS["control_short"].check("Roughly 2,2")[0]  # not 22
+
+
 def test_number_check_does_not_accept_a_correct_intermediate_value():
     check = cases.TESTS["control_short"].check
     assert check("72°F is 22.2°C")[0]

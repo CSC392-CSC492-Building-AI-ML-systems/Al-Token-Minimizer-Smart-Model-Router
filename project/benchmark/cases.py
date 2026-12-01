@@ -61,11 +61,15 @@ class Case:
 # ---------------------------------------------------------------- helpers
 
 
-_NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
+_NUMBER = re.compile(r"-?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?")
 
 
 def numbers_in(text, unit=None):
     """Every number in the text, with thousands separators removed.
+
+    A comma counts as one only in a number grouped like 1,234,567: up to 3
+    digits, then groups of exactly 3. Any other comma ends the number, so "1,2"
+    is 1 and 2, and a decimal comma isn't read: "150,35" is 150 and 35.
 
     With `unit`, a regex with {n} where the number goes (like _DOLLARS), only the
     numbers written that way. Its case is ignored.
