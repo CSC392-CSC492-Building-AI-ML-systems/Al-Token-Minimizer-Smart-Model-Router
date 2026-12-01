@@ -94,6 +94,53 @@ def test_add_page_saves_to_the_user_folder(kb_dirs):
     assert not list(user.glob("*.tmp"))
 
 
+def test_two_saves_of_one_page_at_the_same_time_both_work(kb_dirs, monkeypatch):
+    """A double submit, two tabs or two workers can save the same name at once.
+    Here both have written their text before either moves it into place."""
+    _, user, _ = kb_dirs
+    both_written = threading.Barrier(2, timeout=10)
+    real_replace = os.replace
+
+    def replace_once_both_wrote(src, dst):
+        both_written.wait()
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace_once_both_wrote)
+    texts = {"a": "text from A " * 1000, "b": "text from B"}
+    errors = []
+
+    def save(text):
+        try:
+            manage.add_page("notes", text)
+        except Exception as exc:  # e.g. FileNotFoundError, which /kb/pages answers with a 500
+            errors.append(exc)
+
+    threads = [threading.Thread(target=save, args=(text,)) for text in texts.values()]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert errors == []
+    assert (user / "notes.md").read_text(encoding="utf-8") in texts.values()
+    assert not list(user.glob("*.tmp"))
+
+
+def test_a_page_saved_while_another_save_writes_counts_as_replaced(kb_dirs, monkeypatch):
+    """`replaced` says whether the save replaced a page, also one saved while it was writing."""
+    _, user, _ = kb_dirs
+    real_write_text = Path.write_text
+
+    def other_save_lands_meanwhile(self, *args, **kwargs):
+        written = real_write_text(self, *args, **kwargs)
+        if self.suffix == ".tmp":
+            real_write_text(user / "notes.md", "saved by another request", encoding="utf-8")
+        return written
+
+    monkeypatch.setattr(Path, "write_text", other_save_lands_meanwhile)
+    assert manage.add_page("notes", "mine")["replaced"] is True
+    assert (user / "notes.md").read_text(encoding="utf-8") == "mine"
+
+
 def test_list_pages_marks_where_pages_come_from():
     manage.add_page("extra", "text")
     sources = {page["name"]: page["source"] for page in manage.list_pages()}

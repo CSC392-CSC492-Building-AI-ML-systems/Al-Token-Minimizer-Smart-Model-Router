@@ -14,6 +14,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from kb import embed, load, retrieve
@@ -67,10 +68,15 @@ def add_page(name: str, text: str) -> dict:
     folder = Path(load.USER_CORPUS_DIR)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / filename
-    replaced = path.exists()
-    tmp = folder / (filename + ".tmp")  # not *.md, so load_corpus never reads it half written
-    tmp.write_text(text, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    # Not *.md, so load_corpus never reads it half written. A name of its own, so
+    # saves of the same page at the same time don't write into each other's file.
+    tmp = folder / f"{filename}.{uuid.uuid4().hex}.tmp"
+    try:
+        tmp.write_text(text, encoding="utf-8", newline="\n")
+        replaced = path.exists()  # after the write, so a page saved meanwhile counts
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)  # still there only if the write or the rename failed
     return {"name": filename, "replaced": replaced}
 
 
