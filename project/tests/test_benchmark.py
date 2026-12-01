@@ -717,3 +717,23 @@ def test_invalid_run_settings_fail_before_making_requests(tmp_path, overrides):
     with pytest.raises(SystemExit):
         run.run(run_args(tmp_path, **overrides))
     assert not (tmp_path / "results").exists()
+
+
+@pytest.mark.parametrize("overrides", [
+    {"delay": float("nan")}, {"delay": float("inf")}, {"backoff": float("nan")}, {"backoff": float("inf")},
+])
+def test_waits_time_sleep_refuses_fail_before_making_requests(monkeypatch, tmp_path, overrides):
+    # otherwise the first wait, after the first call or its retry, stops the run with no report
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise RateLimited("slow down")
+        return ok_reply("22.22")
+
+    monkeypatch.setattr(main.client.interactions, "create", create)
+    with pytest.raises(SystemExit, match="finite"):
+        run.run(run_args(tmp_path, **overrides))
+    assert calls == []
+    assert not (tmp_path / "results").exists()

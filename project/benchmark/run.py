@@ -98,8 +98,10 @@ def run(args):
     modes = getattr(args, "cache_modes", ["off"])
     if not modes or set(modes) - set(CACHE_MODES) or len(modes) != len(set(modes)):
         sys.exit(f"cache modes must be distinct choices from {list(CACHE_MODES)}")
-    if args.repeats < 1 or args.retries < 0 or args.delay < 0 or args.backoff < 0 or args.max_rate_limited < 1:
-        sys.exit("repeats and max-rate-limited must be positive; retries, delay and backoff must be nonnegative")
+    if (args.repeats < 1 or args.retries < 0 or args.max_rate_limited < 1
+            or not 0 <= args.delay < float("inf") or not 0 <= args.backoff < float("inf")):  # (turns away NaN too)
+        sys.exit("repeats and max-rate-limited must be positive; retries, delay and backoff must be "
+                 "nonnegative, and delay and backoff finite")
     if not args.pipelines or not args.tests or len(args.pipelines) != len(set(args.pipelines)) or len(args.tests) != len(set(args.tests)):
         sys.exit("pipeline and test names must be nonempty and unique")
     if not 0 <= args.threshold <= 1:
