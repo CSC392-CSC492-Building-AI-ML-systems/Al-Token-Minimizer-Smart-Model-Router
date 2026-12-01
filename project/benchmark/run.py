@@ -425,7 +425,8 @@ def report(out):
         *([f"**Stopped early: {meta['stopped_early']}.**", ""] if meta.get("stopped_early") else []),
         "Pass rate is over successful replies; errors are separate. Tokens are mean newly consumed "
         "provider usage per successful request, including zero usage on cache hits. Raw/compressed "
-        "counts describe the prompt, so they remain nonzero on hits. Times are in ms. "
+        "counts describe the prompt: an exact cache hit keeps those of the request it reuses, but "
+        "a semantic hit's prompt isn't counted, so it's left out of those means. Times are in ms. "
         "Request latency includes retries and backoff; upstream and compression times describe the final attempt.",
         "",
         "Cache off bypasses lookup and storage. Cold refreshes every request. Warm starts empty, then "

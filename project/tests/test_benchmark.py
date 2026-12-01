@@ -696,8 +696,8 @@ def test_default_and_no_limit_share_expected_cache_identity(monkeypatch, tmp_pat
     assert hit["cache_expected_hit"] and hit["cache_reply_matches"]
 
 
-def test_warm_hits_from_the_semantic_cache_alone_are_expected(monkeypatch, tmp_path):
-    # EXACT_CACHE_ENABLED=false with the semantic cache on: it answers the repeats
+def _semantic_cache_only(monkeypatch):
+    """EXACT_CACHE_ENABLED=false with the semantic cache on, so it answers the repeats."""
     from cache import semantic
     from response_cache import ResponseCache
 
@@ -707,6 +707,10 @@ def test_warm_hits_from_the_semantic_cache_alone_are_expected(monkeypatch, tmp_p
     monkeypatch.setattr(semantic, "lookup", lambda prompt, model, settings="": entries.get((prompt, settings)))
     monkeypatch.setattr(semantic, "store",
                         lambda prompt, model, settings, answer: entries.setdefault((prompt, settings), answer))
+
+
+def test_warm_hits_from_the_semantic_cache_alone_are_expected(monkeypatch, tmp_path):
+    _semantic_cache_only(monkeypatch)
     monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: ok_reply("22.22"))
     out = run.run(run_args(tmp_path, tests=["control_short"], repeats=3, cache_modes=["warm"]))
 
@@ -715,6 +719,20 @@ def test_warm_hits_from_the_semantic_cache_alone_are_expected(monkeypatch, tmp_p
     assert all(row["cache_expected_hit"] and row["cache_reply_matches"] for row in hits)
     report = json.loads((out / "report.json").read_text(encoding="utf-8"))
     assert report["stats"]["ALL/none/warm"]["unexpected_cache_hits"] == 0
+
+
+def test_report_says_semantic_hits_have_no_prompt_counts(monkeypatch, tmp_path):
+    # an exact hit keeps the counts of the request it reuses, but main doesn't count a semantic hit's prompt
+    _semantic_cache_only(monkeypatch)
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: ok_reply("22.22"))
+    out = run.run(run_args(tmp_path, tests=["control_short"], repeats=2, cache_modes=["warm"]))
+
+    miss, hit = _rows(out)
+    assert miss["input_tokens_raw"] and miss["input_tokens_compressed"]
+    assert (hit["cache_status"], hit["input_tokens_raw"], hit["input_tokens_compressed"]) == ("hit", None, None)
+    text = (out / "report.md").read_text(encoding="utf-8")
+    assert "remain nonzero on hits" not in text
+    assert "a semantic hit's prompt isn't counted" in text
 
 
 def test_usage_totals_include_retries_and_mark_missing_usage_unknown(monkeypatch, tmp_path):
