@@ -9,6 +9,7 @@ import os
 from types import SimpleNamespace
 
 import pytest
+import redisvl.extensions.cache.llm
 from redisvl.exceptions import RedisSearchError
 
 os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs one at import
@@ -247,6 +248,7 @@ class FakeRedisCache:
 
     def __init__(self):
         self.entries = []
+        self.ttls = []  # the ttl each store passed
         self.index = FakeIndex()
 
     def check(self, prompt, filter_expression=None, num_results=1, **kwargs):
@@ -260,6 +262,7 @@ class FakeRedisCache:
 
     def store(self, prompt, response, filters=None, **kwargs):
         self.entries.append((prompt, response, filters))
+        self.ttls.append(kwargs.get("ttl"))
 
 
 @pytest.fixture
@@ -452,6 +455,27 @@ def test_ttl_comes_from_env(monkeypatch):
 def test_ttl_defaults_to_5_hours(monkeypatch):
     monkeypatch.delenv("SEMANTIC_CACHE_TTL_SECONDS", raising=False)
     assert semantic._ttl_seconds() == 5 * 60 * 60
+
+
+def test_entries_last_the_ttl_from_when_they_were_stored(monkeypatch):
+    # redisvl's check() renews the cache's own TTL on every entry it finds, so
+    # the cache gets none: each store gives its entry the TTL, and hits don't extend it
+    made = []
+
+    class RecordingSemanticCache(FakeRedisCache):
+        def __init__(self, **kwargs):
+            super().__init__()
+            made.append(kwargs)
+
+    monkeypatch.setattr(redisvl.extensions.cache.llm, "SemanticCache", RecordingSemanticCache)
+    monkeypatch.setattr(semantic, "_cache", None)
+    monkeypatch.setattr(semantic, "_vectorizer", SimpleNamespace(_client=FakeModel(), embed=lambda text: [1.0]))
+    monkeypatch.setenv("SEMANTIC_CACHE_TTL_SECONDS", "60")
+
+    real_store(Prompt("hello"), "m", "", "the answer")
+
+    assert made[0].get("ttl") is None
+    assert semantic._cache.ttls == [60]
 
 
 def test_ttl_must_be_positive(monkeypatch):

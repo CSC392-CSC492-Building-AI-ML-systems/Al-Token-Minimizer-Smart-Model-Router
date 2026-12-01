@@ -22,9 +22,10 @@ vs true) is a miss, and `inline code` has to be the same exactly too.
 
 Needs Redis Stack running (docker compose up -d in this folder). REDIS_URL in
 .env points somewhere else; the default is redis://localhost:6379.
-In .env: SEMANTIC_CACHE_TTL_SECONDS sets how long entries last (default 5
-hours), SEMANTIC_CACHE_DISTANCE_THRESHOLD how close in meaning a question has
-to be for a hit (default 0.04), SEMANTIC_CACHE_ENABLED=false turns it off.
+In .env: SEMANTIC_CACHE_TTL_SECONDS sets how long entries last from when they're
+stored (default 5 hours; hits don't extend it), SEMANTIC_CACHE_DISTANCE_THRESHOLD
+how close in meaning a question has to be for a hit (default 0.04),
+SEMANTIC_CACHE_ENABLED=false turns it off.
 
 To see what's in the cache, from the project folder:
     uv run python -m cache.semantic list              # newest entries first
@@ -45,7 +46,7 @@ EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 # Cosine distance, about similarity 0.96 and up: the highest in cache.evaluate's
 # sweep that returns no look-alike question's answer. Retune with it.
 DEFAULT_DISTANCE_THRESHOLD = 0.04
-DEFAULT_TTL_SECONDS = 5 * 60 * 60  # entries expire after 5 hours, unless .env says otherwise
+DEFAULT_TTL_SECONDS = 5 * 60 * 60  # entries expire 5 hours after they're stored, unless .env says otherwise
 CACHE_NAME = "semantic_cache"  # Redis index name, and the prefix of every key
 # Longest question cached, in the model's tokens with its start and end marks.
 # The more text around a question, the less another question moves its vector:
@@ -66,11 +67,13 @@ def _redis_url():
     return os.environ.get("REDIS_URL", "redis://localhost:6379")
 
 
-# The two settings below are read when the cache is made, after main.py loads .env.
+# The two settings below are read after main.py loads .env: the threshold when
+# the cache is made, the TTL at each store.
 
 
 def _ttl_seconds():
-    """SEMANTIC_CACHE_TTL_SECONDS from .env. Only affects entries stored from then on."""
+    """SEMANTIC_CACHE_TTL_SECONDS from .env: how long an entry lasts from when
+    it's stored. Hits don't extend it. Only affects entries stored from then on."""
     ttl = int(os.environ.get("SEMANTIC_CACHE_TTL_SECONDS", DEFAULT_TTL_SECONDS))
     if ttl <= 0:
         raise ValueError("SEMANTIC_CACHE_TTL_SECONDS must be a positive number of seconds")
@@ -107,7 +110,7 @@ def _get_cache():
             name=CACHE_NAME,
             redis_url=_redis_url(),
             distance_threshold=_distance_threshold(),
-            ttl=_ttl_seconds(),
+            ttl=None,  # store() gives each entry its own: redisvl renews this one on every hit
             vectorizer=_get_vectorizer(),
             filterable_fields=[{"name": "scope", "type": "tag"}],
         )
@@ -211,6 +214,7 @@ def store(prompt: Prompt, model: str, settings: str, answer: str) -> None:
         vector=_get_vectorizer().embed(question),
         response=answer,
         filters={"scope": _scope(prompt, model, settings)},
+        ttl=_ttl_seconds(),
     )
 
 

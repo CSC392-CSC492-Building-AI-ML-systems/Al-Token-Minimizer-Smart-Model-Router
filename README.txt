@@ -251,7 +251,8 @@ Settings in .env:
     CACHE_ENABLED=false                     turns off both caches
     EXACT_CACHE_ENABLED=false               turns off only the exact cache
     SEMANTIC_CACHE_ENABLED=false            turns off only the semantic cache
-    SEMANTIC_CACHE_TTL_SECONDS=18000        how long entries last (default 5 hours)
+    SEMANTIC_CACHE_TTL_SECONDS=18000        how long entries last from when they're stored
+                                            (default 5 hours, not extended by hits)
     SEMANTIC_CACHE_DISTANCE_THRESHOLD=0.04  how close in meaning for a hit: 0 is the
                                             same meaning only, higher is looser
 
