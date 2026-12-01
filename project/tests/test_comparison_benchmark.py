@@ -53,10 +53,10 @@ def test_save_report_writes_run_metadata_and_cases(tmp_path, monkeypatch):
 
 
 def test_case_ids_are_unique_and_expected_evidence_is_in_the_kb():
-    from kb.load import load_corpus
+    from kb.load import CORPUS_DIR, load_corpus
 
     case_ids = [case["id"] for case in CASES]
-    corpus = "\n".join(page.text.casefold() for page in load_corpus())
+    corpus = "\n".join(page.text.casefold() for page in load_corpus(CORPUS_DIR))  # the benchmark's KB
 
     assert len(case_ids) == len(set(case_ids))
     for case in CASES:
@@ -138,7 +138,10 @@ def test_context_modes_record_paraphrase_context_and_allow_semantic_miss(
         },
     }
 
-    def retrieve(question, k, strategy):
+    benchmark_index = ({"chunks": []}, "vectors")  # setup_kb's
+
+    def retrieve(question, k, strategy, index=None):
+        assert index is benchmark_index
         retrieved_questions.append(question)
         return [{"id": question, "text": "retrieval proof; answer proof"}]
 
@@ -195,6 +198,7 @@ def test_context_modes_record_paraphrase_context_and_allow_semantic_miss(
         object(),
         main,
         context_mode=context_mode,
+        index=benchmark_index,
     )
 
     if context_mode == "per-question":
@@ -320,11 +324,11 @@ def test_a_failed_case_keeps_the_report_of_the_cases_before_it(tmp_path, monkeyp
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)  # not the developer's .env
     monkeypatch.setattr(benchmark_run, "RESULTS_DIR", tmp_path)
     monkeypatch.setattr(benchmark_run, "setup_gemini", lambda: (object(), FREE_GEMINI_MODEL))
-    monkeypatch.setattr(benchmark_run, "setup_kb", lambda: {"strategy": "semantic", "kb_version": "v1"})
+    monkeypatch.setattr(benchmark_run, "setup_kb", lambda: ({"strategy": "semantic", "kb_version": "v1"}, None))
     monkeypatch.setattr(main, "MODEL", FREE_GEMINI_MODEL)
     monkeypatch.setattr(main, "SEMANTIC_CACHE_ENABLED", True)
 
-    def run_case(case, *args):
+    def run_case(case, *args, **kwargs):
         if case["id"] == CASES[1]["id"]:
             raise RuntimeError("Proxy request failed with HTTP 429")
         return {"case_id": case["id"]}
@@ -340,6 +344,39 @@ def test_a_failed_case_keeps_the_report_of_the_cases_before_it(tmp_path, monkeyp
     assert report["cases"] == [{"case_id": CASES[0]["id"]}]  # paid for already
     assert report["failed_case"] == CASES[1]["id"]
     assert report["error"] == "RuntimeError: Proxy request failed with HTTP 429"
+
+
+def test_the_benchmark_kb_is_the_base_pages_only(monkeypatch, tmp_path):
+    # a page added through /kb would change the passages and kb_version from machine to machine
+    from comparison_benchmark import setup
+    from kb import embed, load, retrieve
+    from tests.test_kb_manage import FakeModel
+
+    base, user, shared = tmp_path / "corpus", tmp_path / "user_corpus", tmp_path / "index"
+    base.mkdir()
+    user.mkdir()
+    (base / "builtin.md").write_text("# Built in\n\nQuery parameters come after the question mark.", encoding="utf-8")
+    (user / "mine.md").write_text("# Mine\n\nOur React app on port 3000 can't reach the API.", encoding="utf-8")
+    monkeypatch.setattr(load, "CORPUS_DIR", base)
+    monkeypatch.setattr(load, "USER_CORPUS_DIR", user)
+    monkeypatch.setattr(embed, "INDEX_DIR", shared)
+    monkeypatch.setattr(retrieve, "INDEX_DIR", shared)
+    monkeypatch.setattr(retrieve, "_indexes", {})
+    monkeypatch.setattr(embed, "get_model", FakeModel)
+    monkeypatch.setattr(retrieve, "get_model", FakeModel)
+    monkeypatch.setattr(setup, "INDEX_DIR", tmp_path / "benchmark-index", raising=False)
+
+    metadata, vectors = setup.setup_kb("token")
+
+    assert {chunk["page"] for chunk in metadata["chunks"]} == {"builtin.md"}
+    assert metadata["kb_version"] == load.kb_version(load.load_corpus(base))
+    assert len(vectors) == len(metadata["chunks"])
+    # in the benchmark's own folder: the server's index is left as it is
+    assert (tmp_path / "benchmark-index" / "token" / "index.json").is_file()
+    assert not shared.exists()
+    # and it's used again while the base pages are the same
+    monkeypatch.setattr(embed, "build_index", lambda *args: pytest.fail("built again"))
+    assert setup.setup_kb("token")[0] == metadata
 
 
 class RateLimited(Exception):
@@ -405,7 +442,7 @@ def test_rate_limits_that_dont_end_fail_after_the_last_wait(monkeypatch):
 def test_a_blank_proxy_answer_stops_the_case_before_the_cache_requests(monkeypatch):
     import kb.retrieve
 
-    def retrieve(question, k, strategy):
+    def retrieve(question, k, strategy, index=None):
         return [{"id": "page#0", "text": "retrieval proof"}]
 
     monkeypatch.setattr(kb.retrieve, "retrieve", retrieve)

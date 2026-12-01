@@ -220,16 +220,19 @@ def _contains_expected_evidence(answer, evidence):
 
 def run_case(
     case, direct_client, model, strategy, metadata, proxy_client, main,
-    context_mode="fixed",
+    context_mode="fixed", index=None,
 ):
-    """Run one case against direct Gemini and the proxy's exact/semantic caches."""
+    """Run one case against direct Gemini and the proxy's exact/semantic caches.
+
+    Passages come from `index` (setup_kb's), or the server's KB index if it's None.
+    """
     from compressor.pipeline import Chunk
     from kb.retrieve import retrieve
 
     if context_mode not in CONTEXT_MODES:
         raise ValueError(f"Unknown context mode {context_mode!r}; expected one of {CONTEXT_MODES}")
 
-    passages = retrieve(case["question"], k=main.KB_TOP_K, strategy=strategy)
+    passages = retrieve(case["question"], k=main.KB_TOP_K, strategy=strategy, index=index)
     if not passages:
         raise RuntimeError(f"KB returned no passages for case {case['id']!r}")
 
@@ -244,7 +247,7 @@ def run_case(
 
     if context_mode == "per-question":
         paraphrase_passages = retrieve(
-            case["paraphrase"], k=main.KB_TOP_K, strategy=strategy
+            case["paraphrase"], k=main.KB_TOP_K, strategy=strategy, index=index
         )
         if not paraphrase_passages:
             raise RuntimeError(f"KB returned no passages for paraphrase in case {case['id']!r}")
@@ -306,7 +309,7 @@ def run_case(
         if context_mode == "fixed":
             hits = passages[:k]
         else:
-            hits = original_retrieve(question, k, strategy)
+            hits = retrieve(question, k=k, strategy=strategy, index=index)
         retrieved_for_proxy.extend(hit["id"] for hit in hits)
         return hits
 
@@ -501,12 +504,12 @@ def run(context_mode="fixed"):
     direct_client, model = setup_gemini()
     if model != FREE_GEMINI_MODEL:
         raise RuntimeError(f"Unexpected benchmark model: {model}")
-    metadata = setup_kb()
+    metadata, vectors = setup_kb()
     strategy = metadata["strategy"]
 
     results = []
     try:
-        _run_cases(direct_client, model, strategy, metadata, context_mode, results)
+        _run_cases(direct_client, model, strategy, metadata, context_mode, results, index=(metadata, vectors))
     except BaseException as exc:  # Ctrl+C too
         if results:  # those calls are paid for
             failed_case = CASES[len(results)]["id"] if len(results) < len(CASES) else None
@@ -558,9 +561,9 @@ def _save_report(results, model, strategy, metadata, context_mode="fixed", error
     return report_path
 
 
-def _run_cases(direct_client, model, strategy, metadata, context_mode, results):
+def _run_cases(direct_client, model, strategy, metadata, context_mode, results, index=None):
     """Initialize an isolated proxy runtime and execute all configured cases,
-    adding each one's result to `results` as it finishes."""
+    adding each one's result to `results` as it finishes. See run_case for `index`."""
     with tempfile.TemporaryDirectory(prefix="rag-comparison-") as temp_dir:
         import log_setup
 
@@ -617,6 +620,7 @@ def _run_cases(direct_client, model, strategy, metadata, context_mode, results):
                                 proxy_client,
                                 main,
                                 context_mode,
+                                index=index,
                             )
                         )
                     return results
