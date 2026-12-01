@@ -49,17 +49,23 @@ def _join_python(tokens):
     That is a space after each name and number and between adjacent strings,
     and one space of indentation per block. A comment refers to the code on
     its lines, so a statement that contains one keeps its line breaks, also
-    backslash continuations, which have no token untokenize could write.
+    backslash continuations, which have no token untokenize could write. A
+    comment on a line of its own is indented to the deepest block its own
+    indentation reaches.
     """
-    parts, depth, previous = [], 0, None
+    parts, levels, previous, after = [], [""], None, 0
     statement = keep_lines = False
     for index, item in enumerate(tokens):
         kind = item.type
-        if kind in (token.INDENT, token.DEDENT):
-            depth += 1 if kind == token.INDENT else -1
+        if kind == token.INDENT:
+            levels.append(item.string)
+            continue
+        if kind == token.DEDENT:
+            levels.pop()
             continue
         if kind == token.ENDMARKER:
             break
+        depth = len(levels) - 1
         if kind == token.NEWLINE:
             statement = keep_lines = False
         elif kind == tokenize.NL:
@@ -68,7 +74,16 @@ def _join_python(tokens):
             if not keep_lines and (previous is None or previous.type != tokenize.COMMENT):
                 continue
         elif previous is None or previous.type in (token.NEWLINE, tokenize.NL):
-            if not statement and kind != tokenize.COMMENT:
+            if not statement and kind == tokenize.COMMENT:
+                # tokenize emits comment lines before the INDENT or DEDENT of
+                # the next statement, so a block opened there counts too.
+                after = max(after, index + 1)
+                while tokens[after].type in (tokenize.COMMENT, tokenize.NL):
+                    after += 1
+                opened = [tokens[after].string] if tokens[after].type == token.INDENT else []
+                indentation = item.line[:item.start[1]]
+                depth = max(i for i, level in enumerate(levels + opened) if indentation.startswith(level))
+            elif not statement:
                 statement, end = True, index
                 while tokens[end].type not in (token.NEWLINE, token.ENDMARKER):
                     end += 1

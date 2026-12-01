@@ -85,6 +85,31 @@ def test_python_comments_keep_the_lines_they_describe(source, expected):
     assert contents(compress_code_blocks(fenced(source))) == expected
 
 
+@pytest.mark.parametrize(("source", "expected"), [
+    # tokenize puts a comment line before the DEDENT or INDENT of the next line
+    ("def handler(event):\n    if event.retry:\n        backoff()\n    # every request, retried or not, is audited\n"
+     "    audit(event)\n",
+     "def handler (event ):\n if event .retry :\n  backoff ()\n # every request, retried or not, is audited\n"
+     " audit (event )\n"),
+    ("class Cache:\n    def get(self, key):\n        return self.data[key]\n\n"
+     "# NOTE: everything below runs at import time\ncache = Cache()\n",
+     "class Cache :\n def get (self ,key ):\n  return self .data [key ]\n"
+     "# NOTE: everything below runs at import time\ncache =Cache ()\n"),
+    ("def total(items):\n    # items may be empty\n    return sum(items)\n",
+     "def total (items ):\n # items may be empty\n return sum (items )\n"),
+    ("if ready:\n    start()\n    # still part of the if\nstop()\n",
+     "if ready :\n start ()\n # still part of the if\nstop ()\n"),
+    # a comment indented between two blocks belongs to the outer one
+    ("def f():\n    x = 1\n#    y = 2\n    return x\n", "def f ():\n x =1 \n#    y = 2\n return x \n"),
+    ("TIMEOUT = 30  # seconds, applies to\n              # every request\nRETRIES = 3\n",
+     "TIMEOUT =30 # seconds, applies to\n# every request\nRETRIES =3 \n"),
+    ("if ready:\n    if retry:\n        wait()\n      # half indented\n    go()\n",
+     "if ready :\n if retry :\n  wait ()\n # half indented\n go ()\n"),
+], ids=["dedent", "module", "indent", "end-of-block", "column-0", "aligned", "between"])
+def test_python_comment_lines_keep_their_block(source, expected):
+    assert contents(compress_code_blocks(fenced(source))) == expected
+
+
 @pytest.mark.parametrize("directive", [
     "# pylint: disable=unused-variable", "# noqa: F841", "# fmt: off",
     "# type: ignore[assignment]", "# isort: skip", "# pyright: strict",

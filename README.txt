@@ -105,7 +105,8 @@ literals. Python uses ast/tokenize; JavaScript uses Tree-sitter. A rewrite must
 be shorter and preserve the parsed structure and literal tokens. Unknown
 languages, invalid/incomplete code, and blocks over 256 KB pass through unchanged.
 Comments stay next to the code they describe: a Python statement that contains
-one keeps its line breaks.
+one keeps its line breaks, and a comment on its own line stays in the block it
+is indented to.
 Code in an indented fence, such as one in a list item, keeps that indentation;
 code indented less than its fence passes through unchanged.
 Tool directives are treated conservatively. Source coordinates and source
