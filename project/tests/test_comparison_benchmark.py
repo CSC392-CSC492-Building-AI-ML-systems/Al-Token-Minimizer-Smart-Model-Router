@@ -518,9 +518,9 @@ def test_a_blank_proxy_answer_stops_the_case_before_the_cache_requests(monkeypat
     assert sent == ["refresh"]  # the exact and semantic requests would only fail after it
 
 
-def reply(text):
+def reply(text, status="completed"):
     return SimpleNamespace(
-        id="v1", status="completed", model="model", output_text=text, errors=None,
+        id="v1", status=status, model="model", output_text=text, errors=None,
         usage=SimpleNamespace(total_input_tokens=10, total_output_tokens=5, total_thought_tokens=0,
                               total_cached_tokens=0, total_tokens=15),
     )
@@ -605,3 +605,23 @@ def test_a_proxy_request_tried_again_is_checked_on_what_the_try_that_answered_re
     assert result["exact_cache_hit"] is True
     assert result["proxy_output"] == "retrieval proof"
     assert len(calls) == 3  # the 429 and two answers (the tests have no semantic cache)
+
+
+@pytest.mark.parametrize("status", ["incomplete", "failed"])
+def test_an_unfinished_proxy_answer_stops_the_case_before_the_cache_requests(proxy, monkeypatch, status):
+    # the proxy fails an answer Gemini didn't finish with a 502, as it isn't cached and the exact
+    # repeat would only fail as a miss; like any 502 it's tried again, then the case stops with it
+    client, main = proxy
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        return reply("a partial retrieval proof", status)
+
+    monkeypatch.setattr(main.client.interactions, "create", create)
+
+    with pytest.raises(benchmark_run.ProxyError, match="HTTP 502: .*'status': 'not_completed'"):
+        benchmark_run.run_case(
+            SAMPLE_CASE, DIRECT_CLIENT, main.MODEL, "semantic", {"kb_version": "v1"}, client, main
+        )
+    assert len(calls) == 1 + len(benchmark_run.RETRY_WAITS)  # the first answer's tries, no cache requests
