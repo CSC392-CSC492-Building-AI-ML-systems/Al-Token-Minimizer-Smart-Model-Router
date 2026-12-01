@@ -308,15 +308,23 @@ def _cli_clear(args):
     print(f"Deleted {count} entries.")
 
 
+def _limit(text):
+    """argparse type for --limit. 0 would show nothing while the cache has
+    entries, and a negative number hide the oldest ones (list) or fail in Redis (check)."""
+    if not text.isdecimal() or int(text) == 0:
+        raise argparse.ArgumentTypeError(f"expected a whole number, 1 or more, got {text!r}")
+    return int(text)
+
+
 def cli(argv=None):
     parser = argparse.ArgumentParser(description="Look at or empty the semantic cache in Redis.")
     commands = parser.add_subparsers(dest="command", required=True)
     list_parser = commands.add_parser("list", help="show the cached entries, newest first")
-    list_parser.add_argument("--limit", type=int, help="show at most this many")
+    list_parser.add_argument("--limit", type=_limit, help="show at most this many")
     list_parser.set_defaults(run=_cli_list)
     check_parser = commands.add_parser("check", help="show the entries closest in meaning to a question")
     check_parser.add_argument("question")
-    check_parser.add_argument("--limit", type=int, default=5, help="how many to show (default 5)")
+    check_parser.add_argument("--limit", type=_limit, default=5, help="how many to show (default 5)")
     check_parser.set_defaults(run=_cli_check)
     clear_parser = commands.add_parser("clear", help="delete every entry")
     clear_parser.add_argument("--yes", action="store_true", help="don't ask first")

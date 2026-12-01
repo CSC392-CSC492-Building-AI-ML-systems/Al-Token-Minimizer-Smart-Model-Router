@@ -502,3 +502,42 @@ def test_distance_threshold_must_be_between_0_and_2(monkeypatch, value):
     monkeypatch.setenv("SEMANTIC_CACHE_DISTANCE_THRESHOLD", value)
     with pytest.raises(ValueError):
         semantic._distance_threshold()
+
+
+# ---------------------------------------------------------------- command line
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["list", "--limit", "0"],
+        ["list", "--limit", "-1"],
+        ["check", "reset password", "--limit", "0"],
+        ["check", "reset password", "--limit", "-1"],
+    ],
+)
+def test_the_command_line_turns_away_a_limit_below_1(monkeypatch, capsys, argv):
+    # 0 said "The cache is empty." with entries in it, and -1 hid the oldest
+    # entry (list) or failed in Redis (check)
+    monkeypatch.setattr(semantic, "list_entries", lambda limit=None: pytest.fail("Redis was read"))
+    monkeypatch.setattr(semantic, "_get_cache", lambda: pytest.fail("Redis was read"))
+
+    with pytest.raises(SystemExit) as exc:
+        semantic.cli(argv)
+
+    assert exc.value.code == 2
+    assert "--limit" in capsys.readouterr().err
+
+
+def test_the_command_line_passes_a_limit_of_1_or_more_on(monkeypatch):
+    asked = []
+    monkeypatch.setattr(semantic, "list_entries", lambda limit=None: asked.append(limit) or [])
+    cache = SimpleNamespace(check=lambda **query: asked.append(query["num_results"]) or [])
+    monkeypatch.setattr(semantic, "_get_cache", lambda: cache)
+
+    semantic.cli(["list"])
+    semantic.cli(["list", "--limit", "2"])
+    semantic.cli(["check", "reset password", "--limit", "1"])
+    semantic.cli(["check", "reset password"])
+
+    assert asked == [None, 2, 1, 5]
