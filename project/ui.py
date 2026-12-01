@@ -22,6 +22,14 @@ try:
 except Exception:
     PIPELINE_NAMES, DEFAULT_PIPELINE = [], ""
 
+# The default request timeout: long enough for the API's 504 when Gemini doesn't answer
+try:
+    from ask import ask_timeout
+
+    DEFAULT_TIMEOUT = ask_timeout()
+except Exception:
+    DEFAULT_TIMEOUT = 660  # what ask.py works out for the API's default GEMINI_TIMEOUT_SECONDS
+
 try:
     import db
 
@@ -218,7 +226,11 @@ def show_markdown(text):
 
 # ------------------------------------------------------------------ sidebar
 api_url = st.sidebar.text_input("API base URL", "http://localhost:8000").rstrip("/")
-timeout = st.sidebar.number_input("Request timeout (s)", min_value=5, max_value=300, value=60)
+timeout = st.sidebar.number_input(
+    "Request timeout (s)", min_value=5, value=DEFAULT_TIMEOUT,
+    help="By default long enough to get the API's timeout error (504) when Gemini doesn't answer: "
+    "one /ask can make 5 Gemini calls in a row, each allowed GEMINI_TIMEOUT_SECONDS.",
+)
 
 st.sidebar.divider()
 st.sidebar.subheader("Before you use this")

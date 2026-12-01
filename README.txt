@@ -75,6 +75,11 @@ and bypasses the response cache. Prefer POST to keep prompts out of URLs.
     uv run --frozen python ask.py --kb-strategy sliding "How do I make a query parameter optional?"
     uv run --frozen python ask.py --usage
 
+ask.py waits long enough to get the 504 when Gemini times out: one request can make
+five Gemini calls in a row (token counts, then the reply), so it allows 5 x
+GEMINI_TIMEOUT_SECONDS plus a minute, reading the setting from the environment or
+.env as the server does. The UI's request timeout starts at the same value.
+
 COMPRESSION LEVELS (CSC-14, CSC-16, CSC-17)
 
     none   Unchanged user and system prompts. Default and benchmark baseline.

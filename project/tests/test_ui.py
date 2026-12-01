@@ -16,6 +16,8 @@ import requests
 from streamlit import config
 from streamlit.testing.v1 import AppTest
 
+import ask
+
 UI = Path(__file__).parent.parent / "ui.py"
 
 # An image whose URL would carry data to another site as soon as the browser loads it
@@ -37,6 +39,14 @@ def assert_no_images(at):
     bodies = [m.value for m in at.markdown]
     assert any("leak?d=secret" in body for body in bodies), "the image should still be shown, as text"
     assert not any("![" in body for body in bodies), "Markdown would load the image"
+
+
+@pytest.fixture(autouse=True)
+def env_file(monkeypatch, tmp_path):
+    """The API's defaults, not the developer's own .env or environment (ui.py reads them too)."""
+    monkeypatch.delenv("GEMINI_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setattr(ask, "ENV_FILE", tmp_path / ".env")
+    return tmp_path / ".env"
 
 
 @pytest.fixture
@@ -70,6 +80,18 @@ def test_the_ui_only_listens_on_this_computer(monkeypatch, tmp_path):
     address = config.get_option("server.address")
     assert address, "unset, Streamlit listens on every network interface"
     assert all(ipaddress.ip_address(info[4][0]).is_loopback for info in socket.getaddrinfo(address, None))
+
+
+@pytest.mark.parametrize("gemini_timeout", ["120", "300"])
+def test_the_request_timeout_waits_for_the_servers_timeout(monkeypatch, gemini_timeout):
+    # as in test_ask_cli.py: up to 5 Gemini calls in a row for one /ask, then a 504
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", gemini_timeout)
+    monkeypatch.setattr(requests, "request", no_api)
+    at = AppTest.from_file(str(UI), default_timeout=30).run()
+
+    [timeout] = [n.value for n in at.number_input if n.label == "Request timeout (s)"]
+    assert 5 * float(gemini_timeout) < timeout < float("inf")
+    assert not at.exception
 
 
 @pytest.mark.parametrize("answer, code", [

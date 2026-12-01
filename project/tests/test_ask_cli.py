@@ -10,6 +10,14 @@ import pytest
 import ask
 
 
+@pytest.fixture(autouse=True)
+def env_file(monkeypatch, tmp_path):
+    """The server's defaults, not the developer's own .env or environment."""
+    monkeypatch.delenv("GEMINI_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setattr(ask, "ENV_FILE", tmp_path / ".env")
+    return tmp_path / ".env"
+
+
 @pytest.fixture
 def transport(monkeypatch):
     sent = []
@@ -30,10 +38,36 @@ def test_posts_compression_system_and_cache_options(transport, capsys):
     assert request.full_url == "http://127.0.0.1:8000/ask"
     assert request.get_method() == "POST"
     assert request.get_header("Content-type") == "application/json"
-    assert timeout == 120
+    assert timeout == 5 * 120 + 60  # see test_ask_waits_for_the_servers_timeout
     assert json.loads(request.data) == {"prompt": "Explain caching", "system": "Be brief.",
                                         "compression": "full", "cache": "use"}
     assert json.loads(capsys.readouterr().out)["text"] == "answer"
+
+
+@pytest.mark.parametrize("gemini_timeout", ["120", "300"])
+def test_ask_waits_for_the_servers_timeout(transport, monkeypatch, gemini_timeout):
+    # The server makes up to 5 Gemini calls in a row for one /ask (4 token counts,
+    # then the reply), each allowed GEMINI_TIMEOUT_SECONDS, and answers 504 after a timeout
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", gemini_timeout)
+    assert ask.cli(["Hello"]) == 0
+    [(_, timeout)] = transport
+    assert 5 * float(gemini_timeout) < timeout < float("inf")
+
+
+def test_ask_reads_the_servers_timeout_from_its_env_file(transport, monkeypatch, env_file):
+    env_file.write_text("GEMINI_TIMEOUT_SECONDS=300\n")
+    assert ask.cli(["Hello"]) == 0
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", "200")  # the environment wins, as for the server
+    assert ask.cli(["Hello"]) == 0
+    assert [timeout for _, timeout in transport] == [5 * 300 + 60, 5 * 200 + 60]
+
+
+@pytest.mark.parametrize("gemini_timeout", ["", "soon", "5", "nan", "inf"])
+def test_a_timeout_the_server_refuses_counts_as_its_default(transport, monkeypatch, gemini_timeout):
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", gemini_timeout)
+    assert ask.cli(["Hello"]) == 0
+    [(_, timeout)] = transport
+    assert timeout == 5 * 120 + 60
 
 
 def test_defaults_honor_server_compression_and_bypass_cache(transport):

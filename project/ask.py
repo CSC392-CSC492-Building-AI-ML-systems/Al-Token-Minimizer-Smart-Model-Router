@@ -2,15 +2,44 @@
 
 import argparse
 import json
+import math
+import os
 import sys
 from http.client import HTTPException
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+from dotenv import dotenv_values
 
 from compressor.pipeline import PIPELINES, resolve_stages
 from kb.chunk import CHUNKERS, DEFAULT_STRATEGY as DEFAULT_KB_STRATEGY
 
 BASE = "http://127.0.0.1:8000"
+ENV_FILE = Path(__file__).with_name(".env")  # where the server reads its settings
+
+
+def server_setting(name):
+    """The server's setting `name` as it reads it: from the environment, else from .env (or None)."""
+    return os.environ.get(name, dotenv_values(ENV_FILE).get(name))
+
+
+def ask_timeout():
+    """Seconds to wait for POST /ask: until the server has answered, or has sent its 504
+    after a Gemini call timed out, but not forever.
+
+    The server makes up to five Gemini calls in a row, each allowed GEMINI_TIMEOUT_SECONDS:
+    it counts the tokens of the prompt and of the system prompt, before and after
+    compression, then asks for the reply. The minute on top is for the rest (knowledge
+    base, caches, compression). A value the server would refuse counts as its default.
+    """
+    try:
+        seconds = float(server_setting("GEMINI_TIMEOUT_SECONDS") or 120)
+    except ValueError:
+        seconds = 120
+    if not 10 <= seconds < math.inf:  # (NaN too)
+        seconds = 120
+    return math.ceil(5 * seconds + 60)
 
 
 def cli(argv=None):
@@ -71,7 +100,7 @@ def cli(argv=None):
             headers={"Content-Type": "application/json", "Accept": "application/json"},
             method="POST",
         )
-        timeout = 120
+        timeout = ask_timeout()
 
     try:
         with urlopen(request, timeout=timeout) as response:
