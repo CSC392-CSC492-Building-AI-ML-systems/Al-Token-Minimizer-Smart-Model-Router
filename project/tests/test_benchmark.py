@@ -491,6 +491,39 @@ def test_equivalent_preset_and_stage_label_share_expected_cache_identity(monkeyp
     assert meta["pipeline_fingerprints"]["full"] == meta["pipeline_fingerprints"]["code+concise"]
 
 
+def test_default_and_no_limit_share_expected_cache_identity(monkeypatch, tmp_path):
+    # The server's default limit is None, so leaving it out and sending null are one request
+    assert main.DEFAULT_SOFT_OUTPUT_LIMIT is None
+    sent = []
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: sent.append(kwargs) or ok_reply("22.22"))
+    out = run.run(run_args(tmp_path, tests=["control_short"], repeats=1,
+                           limits=["default", "none"], cache_modes=["warm"]))
+    assert len(sent) == 1
+    [hit] = [row for row in _rows(out) if row["cache_status"] == "hit"]
+    assert hit["cache_expected_hit"] and hit["cache_reply_matches"]
+
+
+def test_warm_hits_from_the_semantic_cache_alone_are_expected(monkeypatch, tmp_path):
+    # EXACT_CACHE_ENABLED=false with the semantic cache on: it answers the repeats
+    from cache import semantic
+    from response_cache import ResponseCache
+
+    entries = {}
+    monkeypatch.setattr(main, "response_cache", ResponseCache(enabled=False))
+    monkeypatch.setattr(main, "SEMANTIC_CACHE_ENABLED", True)
+    monkeypatch.setattr(semantic, "lookup", lambda prompt, model, settings="": entries.get((prompt, settings)))
+    monkeypatch.setattr(semantic, "store",
+                        lambda prompt, model, settings, answer: entries.setdefault((prompt, settings), answer))
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: ok_reply("22.22"))
+    out = run.run(run_args(tmp_path, tests=["control_short"], repeats=3, cache_modes=["warm"]))
+
+    hits = [row for row in _rows(out) if row["cache_status"] == "hit"]
+    assert len(hits) == 2
+    assert all(row["cache_expected_hit"] and row["cache_reply_matches"] for row in hits)
+    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    assert report["stats"]["ALL/none/warm"]["unexpected_cache_hits"] == 0
+
+
 def test_usage_totals_include_retries_and_mark_missing_usage_unknown(monkeypatch, tmp_path):
     calls = []
 

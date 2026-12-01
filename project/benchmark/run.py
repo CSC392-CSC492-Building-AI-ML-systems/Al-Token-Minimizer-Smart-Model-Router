@@ -225,10 +225,15 @@ def _run_calls(out, args, modes, db, main, client):
                 previous_mode = mode
             # Presets and explicit labels resolving to the same stage order
             # share server cache identity, even when reported under two labels.
-            # The soft limit is part of it too (see response_cache.make_cache_key).
+            # The soft limit is part of it too (see response_cache.make_cache_key), as
+            # the server gets it: "default" leaves it out, which can mean the same as "none".
             stages, limit = _split(name)
-            identity = (case.prompt, case.system, tuple(compression.resolve_stages(stages)), limit)
-            expected_hit = mode == "warm" and identity in seen and main.response_cache.enabled
+            sent_limit = (None if limit == NO_LIMIT
+                          else main.DEFAULT_SOFT_OUTPUT_LIMIT if limit == DEFAULT_LIMIT else limit)
+            identity = (case.prompt, case.system, tuple(compression.resolve_stages(stages)), sent_limit)
+            # either cache can answer a repeat (EXACT_CACHE_ENABLED=false leaves the semantic one)
+            expected_hit = (mode == "warm" and identity in seen
+                            and (main.response_cache.enabled or main.SEMANTIC_CACHE_ENABLED))
             row = _call(client, db, case, name, args, cache_mode=mode)
             row.update(
                 test=case.name,
