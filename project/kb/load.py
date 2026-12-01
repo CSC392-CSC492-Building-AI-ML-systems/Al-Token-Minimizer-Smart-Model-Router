@@ -29,7 +29,10 @@ def load_corpus(folders=None):
     pages = []
     for folder in folders:
         for path in Path(folder).glob("*.md"):
-            text = path.read_text(encoding="utf-8")
+            try:
+                text = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                continue  # deleted through /kb after the folder was listed
             pages.append(Page(path.name, text, hashlib.sha256(text.encode("utf-8")).hexdigest()))
     return sorted(pages, key=lambda page: page.name)
 

@@ -11,6 +11,7 @@ import hashlib
 import os
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -96,6 +97,20 @@ def test_list_pages_marks_where_pages_come_from():
     manage.add_page("extra", "text")
     sources = {page["name"]: page["source"] for page in manage.list_pages()}
     assert sources == {"builtin.md": "base", "extra.md": "user"}
+
+
+def test_a_page_deleted_while_the_folder_is_read_is_left_out(monkeypatch):
+    """DELETE /kb/pages can remove a page between listing the folder and reading the page."""
+    manage.add_page("gone", "text")
+    read_text = Path.read_text
+
+    def deleted_just_before(self, *args, **kwargs):
+        if self.name == "gone.md":
+            self.unlink()
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", deleted_just_before)
+    assert [page["name"] for page in manage.list_pages()] == ["builtin.md"]
 
 
 @pytest.mark.parametrize("name, text, message", [
