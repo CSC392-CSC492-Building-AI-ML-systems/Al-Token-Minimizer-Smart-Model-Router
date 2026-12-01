@@ -10,6 +10,7 @@ import json
 import os
 import sqlite3
 import statistics
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -482,6 +483,34 @@ def test_endpoint_filters(db_path, client):
     assert response.json()["tokens"]["output_tokens"] == FILTERED_TOKENS
 
 
+# ISO 8601's basic format and week dates, which fromisoformat reads from Python 3.11 on
+NEEDS_3_11 = pytest.mark.skipif(sys.version_info < (3, 11), reason="Python 3.10's fromisoformat can't read it")
+
+
+@pytest.mark.parametrize(
+    "params, expected",
+    [
+        pytest.param({"since": "20261008", "until": "20261009"}, 2, marks=NEEDS_3_11),  # not seconds since 1970
+        pytest.param({"until": "20261009"}, 3, marks=NEEDS_3_11),
+        pytest.param({"since": "20261008"}, 3, marks=NEEDS_3_11),
+        pytest.param({"since": "20261008T1200Z"}, 2, marks=NEEDS_3_11),
+        pytest.param({"since": "2026-W41-4"}, 3, marks=NEEDS_3_11),  # Thursday of week 41, 2026-10-08
+        ({"since": "2026-10-08T12"}, 2),
+    ],
+)
+def test_endpoint_reads_times_like_the_cli(db_path, client, capsys, params, expected):
+    for minute in (-780, -720, 0, 720):  # 2026-10-07T23:00Z, 2026-10-08T00:00Z, 2026-10-08T12:00Z, 2026-10-09T00:00Z
+        add(db_path, minute)
+
+    db.cli(["summary", "--json", *[arg for name, value in params.items() for arg in (f"--{name}", value)]])
+    from_cli = json.loads(capsys.readouterr().out)
+    response = client.get("/telemetry/summary", params=params)
+
+    assert from_cli["requests"] == expected
+    assert response.status_code == 200
+    assert response.json() == from_cli
+
+
 @pytest.mark.parametrize(
     "params",
     [
@@ -489,6 +518,7 @@ def test_endpoint_filters(db_path, client):
         {"status": "okay"},  # has "ok" in it, but isn't a status
         {"since": "last tuesday"},
         {"until": "soon"},
+        {"since": "1759924800"},  # seconds since 1970, which the CLI doesn't take either
         {"since": "0001-01-01T00:00:00+01:00"},  # a real time, but before year 1 in UTC
         {"until": "9999-12-31T23:59:59-01:00"},
     ],

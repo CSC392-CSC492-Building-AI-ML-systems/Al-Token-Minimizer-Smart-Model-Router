@@ -4,7 +4,6 @@ import os
 import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime
 from typing import Annotated, Literal
 
 from dotenv import load_dotenv
@@ -508,13 +507,15 @@ def telemetry_summary(
     model: str | None = None,
     # must be one of db.STATUSES, anything else gets a 422
     status: Annotated[str | None, Query(pattern=f"^({'|'.join(db.STATUSES)})$")] = None,
-    since: datetime | None = None,  # inclusive, UTC if no offset
-    until: datetime | None = None,  # not inclusive
+    # ISO 8601, which db.py reads the same way as `python db.py summary` does. Taken
+    # as a datetime, a basic-format date like 20261008 would be seconds since 1970.
+    since: str | None = None,  # inclusive, UTC if no offset
+    until: str | None = None,  # not inclusive
 ):
     """Counts per status, tokens, cost and latency for the stored requests."""
     try:
         return db.summarize_requests(model=model, status=status, since=since, until=until)
-    except ValueError as exc:  # since/until can't be converted to UTC (e.g. 0001-01-01T00:00+01:00)
+    except ValueError as exc:  # since/until isn't ISO 8601, or can't be in UTC (e.g. 0001-01-01T00:00+01:00)
         raise HTTPException(422, str(exc)) from exc
 
 

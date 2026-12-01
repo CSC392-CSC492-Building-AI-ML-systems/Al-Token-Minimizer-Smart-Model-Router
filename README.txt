@@ -290,7 +290,8 @@ TELEMETRY AND PRIVACY
     uv run --frozen python db.py summary --json
 
 The same summary is at GET /telemetry/summary. Both support model, status, since
-(inclusive), and until (exclusive) filters. Naive dates are interpreted as UTC.
+(inclusive), and until (exclusive) filters, and read the times the same way, as
+ISO 8601 (e.g. 2026-10-08 or 2026-10-08T14:30). Naive dates are interpreted as UTC.
 Startup and the summary CLI migrate existing databases without deleting rows.
 Cache summaries count each status and calculate hit rate over hits plus misses;
 off, disabled, and explicit refresh requests do not count as lookups.
