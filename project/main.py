@@ -89,7 +89,16 @@ def _timeout_seconds():
 GEMINI_TIMEOUT_SECONDS = _timeout_seconds()
 client = genai.Client(
     api_key=api_key,
-    http_options=genai.types.HttpOptions(timeout=int(GEMINI_TIMEOUT_SECONDS * 1000)),  # the SDK takes ms
+    http_options=genai.types.HttpOptions(
+        timeout=int(GEMINI_TIMEOUT_SECONDS * 1000),  # the SDK takes ms
+        # No retries: the client gets Gemini's error at once and can try again itself.
+        # The SDK would send a reply request that got a 408, 409, 429 or 5xx up to 3
+        # more times, each one waiting up to the timeout, and between them as long as
+        # a Retry-After header says. attempts=1 means no retries, but google-genai
+        # 2.25.0 reads it as one retry for the reply, so only let it retry status 0,
+        # which no response has.
+        retry_options=genai.types.HttpRetryOptions(attempts=1, http_status_codes=[0]),
+    ),
 )
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
 model_package = ModelPackage(pricing=None, tokenizer=GeminiTokenCounter(client, model=MODEL))

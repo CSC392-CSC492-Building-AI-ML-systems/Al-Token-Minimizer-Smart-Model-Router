@@ -264,11 +264,48 @@ def test_real_sdk_sends_the_timeout_to_gemini_once_tokens_are_counted(monkeypatc
         seen["deadline"] = request.headers.get("x-server-timeout")
         return httpx.Response(200, json=real_body())
 
-    fake_gemini_http(monkeypatch, handler, timeout=int(main.GEMINI_TIMEOUT_SECONDS * 1000))  # as main.client has
-    monkeypatch.setattr(main.model_package.tokenizer, "client", main.client)
-    monkeypatch.delattr(main.model_package.tokenizer, "count")
+    fake_gemini_http_like_main(monkeypatch, handler)
     assert client.post("/ask", json={"prompt": "hello"}).status_code == 200
     assert seen["deadline"] == str(math.ceil(main.GEMINI_TIMEOUT_SECONDS))
+
+
+def fake_gemini_http_like_main(monkeypatch, handler):
+    """fake_gemini_http with the timeout and retry settings main.client has, and
+    tokens counted through it too."""
+    options = main.client._api_client._http_options
+    fake_gemini_http(monkeypatch, handler, timeout=options.timeout, retry_options=options.retry_options)
+    monkeypatch.setattr(main.model_package.tokenizer, "client", main.client)
+    monkeypatch.delattr(main.model_package.tokenizer, "count")
+
+
+@pytest.mark.parametrize("call", [":countTokens", "/interactions"])
+@pytest.mark.parametrize("answer, http_code", [(503, 502), (504, 502), (429, 429), ("timeout", 504)])
+def test_real_sdk_sends_a_call_that_failed_only_once(monkeypatch, client, call, answer, http_code):
+    # The client gets the error and decides whether to try again. The SDK would
+    # send it up to 4 times, each one waiting up to GEMINI_TIMEOUT_SECONDS.
+    sent = []
+
+    def handler(request):
+        sent.append(request.url.path)
+        if not request.url.path.endswith(call):
+            return httpx.Response(200, json={"totalTokens": 3})
+        if answer == "timeout":
+            raise httpx.ReadTimeout("timed out", request=request)
+        error = {"error": {"code": answer, "message": "Try again later.", "status": "UNAVAILABLE"}}
+        return httpx.Response(answer, json=error)
+
+    fake_gemini_http_like_main(monkeypatch, handler)
+    response = client.post("/ask", json={"prompt": "hello"})
+    [row] = db.fetch_requests()
+
+    assert len([path for path in sent if path.endswith(call)]) == 1
+    assert response.status_code == http_code
+    assert response.json()["detail"]["status"] == row["status"]
+    if answer == "timeout":
+        assert row["status"] == db.STATUS_TIMEOUT
+    else:
+        assert row["status"] == db.STATUS_UPSTREAM_ERROR
+        assert row["http_status"] == answer
 
 
 def test_real_sdk_cant_connect(monkeypatch, client):
