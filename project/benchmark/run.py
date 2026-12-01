@@ -476,17 +476,19 @@ def report(out):
             "",
             f"## Change vs `{baseline}`",
             "",
-            "Compared within the same cache phase. Token savings on warm phases include response reuse.",
+            "Compared within the same cache phase, over the requests (test and repeat) that succeeded in both, "
+            "so one that failed in either doesn't change the means. "
+            "Token savings on warm phases include response reuse.",
             "", "| test | pipeline | cache | input tok | output tok | total tok | request avg | pass rate |",
             "|---|---|---|---:|---:|---:|---:|---:|",
         ]
         for test in tests:
             for mode in modes:
-                base = stats.get((test, baseline, mode))
+                base_rows = groups.get((test, baseline, mode))
                 for name in compared:
-                    s = stats.get((test, name, mode))
-                    if base is None or s is None:
+                    if base_rows is None or (test, name, mode) not in groups:
                         continue
+                    s, base = _succeeded_in_both(groups[(test, name, mode)], base_rows)
                     d = {
                         "input_tokens": _change(s["input_tokens"], base["input_tokens"]),
                         "output_tokens": _change(s["output_tokens"], base["output_tokens"]),
@@ -507,10 +509,10 @@ def report(out):
     cache_deltas = {}
     if "off" in modes:
         for name in pipelines:
-            base = stats.get(("ALL", name, "off"))
+            base_rows = groups.get(("ALL", name, "off"))
             for mode in (m for m in modes if m != "off"):
-                s = stats.get(("ALL", name, mode))
-                if base and s:
+                if base_rows and ("ALL", name, mode) in groups:
+                    s, base = _succeeded_in_both(groups[("ALL", name, mode)], base_rows)
                     cache_deltas[f"{name}/{mode}"] = {
                         "total_tokens": _change(s["total_tokens"], base["total_tokens"]),
                         "request_latency": _change(s["request_latency_avg"], base["request_latency_avg"]),
@@ -593,6 +595,16 @@ def _stats(rows):
         "total_tokens_sum": _known_sum(r.get("attempt_total_tokens", r.get("total_tokens")) for r in rows),
         "unknown_usage_attempts": sum(r.get("unknown_usage_attempts", int(r.get("total_tokens") is None)) for r in rows),
     }
+
+
+def _succeeded_in_both(rows, base_rows):
+    """_stats of both, over the requests that succeeded in both. The tests' prompts
+    are very different sizes, so one that failed on one side would move its means."""
+    def succeeded(group):
+        return {(r["test"], r["repeat"]) for r in group if r["status"] == "ok"}
+
+    both = succeeded(rows) & succeeded(base_rows)
+    return tuple(_stats([r for r in group if (r["test"], r["repeat"]) in both]) for group in (rows, base_rows))
 
 
 def _stats_key(test, pipeline, mode, modes):

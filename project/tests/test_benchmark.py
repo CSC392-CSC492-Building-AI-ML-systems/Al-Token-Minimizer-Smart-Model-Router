@@ -243,6 +243,38 @@ def test_run_compares_limits_against_no_limit(monkeypatch, tmp_path):
     assert "## Change vs `none limit=none`" in (out / "report.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("failing", ["light", "none"])
+def test_all_changes_compare_only_requests_that_succeeded_in_both(monkeypatch, tmp_path, failing):
+    # verbose_json is the big one here, and it fails in one of the pipelines. ALL's
+    # means would be over different tests then, and look like a big change.
+    from compressor import pipeline
+
+    def fake_create(model, input, system_instruction=None):
+        system = system_instruction or ""
+        light = pipeline.CONCISE_INSTRUCTION in system
+        if VERBOSE_JSON_SYSTEM in system:
+            if light == (failing == "light"):
+                raise type("ServerError", (Exception,), {"status_code": 500})("overloaded")
+            reply = ok_reply('{"answer": "Canberra", "confidence": 0.9}')
+            reply.usage = SimpleNamespace(total_input_tokens=990, total_output_tokens=10, total_thought_tokens=0,
+                                          total_cached_tokens=None, total_tokens=1000)
+            return reply
+        return ok_reply("72°F is 22.2°C")
+
+    monkeypatch.setattr(main.client.interactions, "create", fake_create)
+
+    out = run.run(run_args(tmp_path, pipelines=["none", "light"], repeats=1, cache_modes=["off", "warm"]))
+
+    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    for mode in ("off", "warm"):
+        change = report["change_vs_baseline"][f"ALL/light/{mode}"]
+        assert change["input_tokens"] == change["total_tokens"] == 0
+        assert change["pass_rate_points"] == 0
+    assert report["change_vs_cache_off"][f"{failing}/warm"]["total_tokens"] == 0
+    # the tables themselves still count every request
+    assert report["stats"][f"ALL/{failing}/off"]["errors"] == 1
+
+
 def test_limit_argument():
     assert run._limit("none") == "none" and run._limit("default") == "default" and run._limit("256") == 256
     for bad in ("0", "-3", "lots"):
