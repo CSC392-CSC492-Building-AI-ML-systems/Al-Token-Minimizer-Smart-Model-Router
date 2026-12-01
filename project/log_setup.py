@@ -12,12 +12,22 @@ Lines look like:
 
 Logs go to project/logs/app.log. At midnight the file is renamed to
 app.log.YYYY-MM-DD and a fresh app.log is started, keeping the last 14 days.
-logs/ is gitignored.
+Several processes can log there at once (each uvicorn --workers worker, or a
+benchmark run beside the server): the first to log after midnight renames the
+file and the others move to the new one. logs/ is gitignored.
 """
 
 import logging
+import os
+import time
+from contextlib import contextmanager
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows, which can't rename a file another process has open anyway
+    fcntl = None
 
 LOG_DIR = Path(__file__).parent / "logs"
 LOG_FILE_NAME = "app.log"
@@ -29,6 +39,57 @@ DAYS_TO_KEEP = 14
 _HANDLER_TAG = "_token_minimizer_handler"
 
 _app_logger = logging.getLogger("app")
+
+
+class _SharedLogFile(TimedRotatingFileHandler):
+    """TimedRotatingFileHandler for a file that other processes write to as well.
+
+    Every process that imports main has one of these on app.log. The first one
+    past midnight renames the file. TimedRotatingFileHandler in the others then
+    finds app.log.<date> already there and does nothing (Python 3.10 deletes it),
+    so they'd write into the old file until it's deleted, and never rotate again.
+    """
+
+    def doRollover(self):
+        with _rollover_lock(os.path.dirname(self.baseFilename)):
+            if self.stream is not None and _same_file(self.stream, self.baseFilename):
+                super().doRollover()
+                return
+            # app.log isn't the file this process has open, so another one has rotated
+            # it: carry on in the new app.log, and rotate that if a process starting
+            # now would
+            if self.stream is not None:
+                self.stream.close()
+                self.stream = None
+            self.stream = self._open()
+            self.rolloverAt = self.computeRollover(int(os.stat(self.baseFilename).st_mtime))
+            if int(time.time()) >= self.rolloverAt:
+                super().doRollover()
+
+
+def _same_file(stream, path):
+    try:
+        return os.path.samestat(os.fstat(stream.fileno()), os.stat(path))
+    except FileNotFoundError:
+        return False
+
+
+@contextmanager
+def _rollover_lock(folder):
+    # two processes past midnight at the same moment would both rename app.log,
+    # and the second rename would replace the day's file with the first one's new one
+    fd = None
+    if fcntl is not None:
+        try:
+            fd = os.open(folder, os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            pass  # a filesystem without locks: rotate without one
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def setup_logging(log_dir=None, level=logging.INFO):
@@ -56,9 +117,7 @@ def setup_logging(log_dir=None, level=logging.INFO):
 
     formatter = logging.Formatter(LOG_FORMAT, datefmt=DATE_FORMAT)
 
-    file_handler = TimedRotatingFileHandler(
-        log_file, when="midnight", backupCount=DAYS_TO_KEEP, encoding="utf-8"
-    )
+    file_handler = _SharedLogFile(log_file, when="midnight", backupCount=DAYS_TO_KEEP, encoding="utf-8")
     console_handler = logging.StreamHandler()
 
     for handler in (file_handler, console_handler):
