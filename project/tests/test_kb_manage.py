@@ -9,6 +9,8 @@ Run from the project folder:
 
 import hashlib
 import os
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -141,6 +143,44 @@ def test_failed_rebuild_reports_an_error(monkeypatch):
     manage.rebuild()
     current = manage.status()
     assert current["state"] == "error" and current["error"] == "RuntimeError"
+
+
+def test_changes_during_a_rebuild_share_one_rebuild(monkeypatch):
+    """A burst of page changes must not queue a rebuild (and a server thread) each."""
+    started, release, builds = threading.Event(), threading.Event(), []
+
+    def slow_build(strategy, index_dir):
+        builds.append(strategy)
+        started.set()
+        assert release.wait(10)
+        return {"kb_version": "v", "chunks": []}, np.zeros((0, 64), dtype=np.float32)
+
+    monkeypatch.setattr(embed, "build_index", slow_build)
+    monkeypatch.setattr(manage, "_waiting", False)
+
+    def schedule():
+        manage.mark_pending()
+        thread = threading.Thread(target=manage.rebuild, daemon=True)
+        thread.start()
+        return thread
+
+    first = schedule()
+    assert started.wait(10)  # the first rebuild is now embedding
+    later = [schedule() for _ in range(5)]  # five more changes arrive meanwhile
+    deadline = time.monotonic() + 10
+    while sum(thread.is_alive() for thread in later) > 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    try:
+        # one of them waits its turn, the other four leave their change to it
+        assert sum(thread.is_alive() for thread in later) == 1
+        assert builds == ["token"]
+        assert manage.status()["state"] == "rebuilding"
+    finally:
+        release.set()
+        for thread in [first, *later]:
+            thread.join(10)
+    assert builds == ["token", "token"]
+    assert manage.status()["state"] == "ready"
 
 
 def test_index_files_that_dont_match_are_rejected(kb_dirs):

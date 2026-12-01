@@ -91,6 +91,7 @@ def delete_page(name: str) -> str:
 _build_lock = threading.Lock()  # one rebuild at a time
 _status_lock = threading.Lock()
 _status = {"state": "ready", "pending": 0, "error": None, "built_at": None, "seconds": None}
+_waiting = False  # a rebuild is waiting for _build_lock (guarded by _status_lock)
 
 
 def status():
@@ -123,11 +124,21 @@ def _strategies(index_dir):
 
 def rebuild(index_dir=None):
     """Re-embed the corpus and swap the new index in. Runs in the background after
-    every change; changes made during a rebuild get their own rebuild after it."""
+    every change; changes made during a rebuild share one rebuild after it, so a
+    burst of uploads doesn't hold a server thread per upload while they queue."""
+    global _waiting
     index_dir = embed.INDEX_DIR if index_dir is None else index_dir
-    start = time.perf_counter()
+    with _status_lock:
+        if _waiting:
+            # The waiting rebuild reads the pages when it starts, so it has this change too
+            _status["pending"] = max(_status["pending"] - 1, 0)
+            return
+        _waiting = True
     try:
         with _build_lock:
+            with _status_lock:
+                _waiting = False  # changes from here on need the next rebuild
+            start = time.perf_counter()  # times the build, not the wait for the one before it
             for strategy in _strategies(index_dir):
                 meta, vectors = embed.build_index(strategy, index_dir)
                 retrieve._indexes[strategy] = meta, vectors  # /ask uses it from now on
