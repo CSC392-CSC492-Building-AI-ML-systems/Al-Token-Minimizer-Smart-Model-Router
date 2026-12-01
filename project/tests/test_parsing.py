@@ -290,6 +290,23 @@ def test_real_sdk_token_count_http_error(monkeypatch, client, code, http_code):
     assert row["error_message"] is None
 
 
+def test_real_sdk_token_count_timeout(monkeypatch, client):
+    def handler(request):
+        if request.url.path.endswith(":countTokens"):
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(200, json=real_body())
+
+    fake_gemini_http(monkeypatch, handler)
+    monkeypatch.setattr(main.model_package.tokenizer, "client", main.client)
+    monkeypatch.delattr(main.model_package.tokenizer, "count")
+
+    response = client.post("/ask", json={"prompt": "hello"})
+    [row] = db.fetch_requests()
+
+    assert response.status_code == 504
+    assert row["status"] == db.STATUS_TIMEOUT
+
+
 def test_real_sdk_http_error_in_a_list_keeps_metadata_only(monkeypatch, client):
     # the shape a project with no prepaid credits left gets back (message shortened)
     error = [{"error": {"code": 402, "message": "Your prepayment credits are depleted.", "status": "RESOURCE_EXHAUSTED"}}]
