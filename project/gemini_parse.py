@@ -3,6 +3,7 @@
 fill_from_interaction: for a reply that came back.
 fill_from_error: for a call that raised.
 reply_text: the answer to send back to the user.
+UnreadableReply: raised for a 200 reply that couldn't be read.
 
 Neither fill_ touches the database. main.py calls one of them, then saves the record.
 Field names are from a real gemini-3.5-flash reply: interaction.status / id /
@@ -20,6 +21,14 @@ from google.genai import errors as genai_errors
 import db
 
 MAX_ERROR_MESSAGE = 300  # keep error text short, and it shouldn't carry the prompt
+
+
+class UnreadableReply(Exception):
+    """Gemini answered 200 with something that couldn't be read, e.g. a page from
+    a proxy in between. fill_from_error saves it as an upstream_error, like the
+    SDK's own error for such a reply to interactions.create."""
+
+    status_code = 200
 
 
 def _short(text):
@@ -82,20 +91,23 @@ def fill_from_error(record, exc):
     record.error_type = type(exc).__name__
     record.error_message = _short(getattr(exc, "message", None) or exc)
 
-    # the SDK doesn't let httpx's errors out, it raises its own (APITimeoutError
-    # is a kind of APIConnectionError, so it's checked first)
+    # interactions.create turns httpx's errors into its own (APITimeoutError is a
+    # kind of APIConnectionError, so it's checked first). models.count_tokens lets
+    # httpx's out, including two that aren't a TransportError: DecodingError for
+    # a body that can't be decompressed, and TooManyRedirects
     names = {cls.__name__ for cls in type(exc).__mro__}
     status_code = getattr(exc, "status_code", None)
     if status_code is None and isinstance(exc, genai_errors.APIError):
         status_code = exc.code  # models.count_tokens raises these, with the code in .code
     if isinstance(exc, httpx.TimeoutException) or "APITimeoutError" in names:
         record.status = db.STATUS_TIMEOUT
-    elif isinstance(exc, (httpx.TransportError, httpx.NetworkError)) or (
+    elif isinstance(exc, httpx.RequestError) or (
         names & {"APIConnectionError", "NoResponseError"}
     ):
         record.status = db.STATUS_CONNECTION_ERROR
     elif isinstance(status_code, int):
-        # the SDK's HTTP errors (4xx / 5xx, including 429), or a 2xx reply it couldn't read
+        # the SDK's HTTP errors (4xx / 5xx, including 429), or a 2xx reply it
+        # couldn't read (UnreadableReply for a token count)
         record.status = db.STATUS_UPSTREAM_ERROR
         record.http_status = status_code
         # its message has the whole response body in it, which for a 2xx is the

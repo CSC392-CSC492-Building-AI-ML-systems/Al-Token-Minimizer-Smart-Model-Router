@@ -197,7 +197,7 @@ def real_body(**overrides):
 
 
 def fake_gemini_http(monkeypatch, handler, **http_options):
-    http = httpx.Client(transport=httpx.MockTransport(handler))
+    http = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)  # like the SDK's own client
     sdk = genai.Client(api_key="fake", http_options=types.HttpOptions(httpx_client=http, **http_options))
     monkeypatch.setattr(main, "client", sdk)
 
@@ -368,6 +368,74 @@ def test_real_sdk_token_count_timeout(monkeypatch, client):
 
     assert response.status_code == 504
     assert row["status"] == db.STATUS_TIMEOUT
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx.Response(200, text="<html>Sign in to continue</html>", headers={"content-type": "text/html"}),
+        httpx.Response(200, text='{"totalTokens": 3', headers={"content-type": "application/json"}),
+        httpx.Response(200, text=""),
+        httpx.Response(200, json={}),
+        httpx.Response(200, json={"totalTokens": "lots"}),
+        httpx.Response(200, json=5),
+        httpx.Response(200, json=True),
+        httpx.Response(200, json={"totalTokens": {"value": 3}}),
+        httpx.Response(200, json={"totalTokens": [{"value": 3}]}),
+    ],
+    ids=[
+        "html", "cut-off-json", "empty", "no-count", "count-not-a-number",
+        "bare-number", "bare-true", "count-in-an-object", "count-in-a-list",
+    ],
+)
+def test_real_sdk_token_count_reply_it_cant_read(monkeypatch, client, reply):
+    # e.g. a proxy in between that answers with its own page: an upstream error,
+    # as the same reply to interactions.create is, not a failure of ours
+    sent = []
+
+    def handler(request):
+        if request.url.path.endswith(":countTokens"):
+            return reply
+        sent.append(request)
+        return httpx.Response(200, json=real_body())
+
+    fake_gemini_http_like_main(monkeypatch, handler)
+    response = client.post("/ask", json={"prompt": "hello"})
+    [row] = db.fetch_requests()
+
+    assert response.status_code == 502
+    assert response.json()["detail"]["status"] == db.STATUS_UPSTREAM_ERROR
+    assert row["status"] == db.STATUS_UPSTREAM_ERROR
+    assert row["http_status"] == 200
+    assert row["error_message"] is None
+    assert sent == []
+
+
+@pytest.mark.parametrize("call", [":countTokens", "/interactions"])
+@pytest.mark.parametrize("reply", ["corrupt-gzip", "redirect-loop"])
+def test_real_sdk_reply_that_doesnt_get_through_is_a_connection_error(monkeypatch, client, call, reply):
+    # httpx raises for a body its Content-Encoding says is gzip but isn't, and for
+    # a proxy that keeps redirecting (e.g. to a sign-in page and back).
+    # interactions.create turns that into its APIConnectionError, models.count_tokens
+    # lets it out as it is, and both get the same status
+    def handler(request):
+        if request.url.path.endswith(call):
+            if reply == "corrupt-gzip":
+                return httpx.Response(200, headers={"content-encoding": "gzip"}, stream=httpx.ByteStream(b"not gzip"))
+            return httpx.Response(302, headers={"location": str(request.url)})
+        if request.url.path.endswith(":countTokens"):
+            return httpx.Response(200, json={"totalTokens": 3})
+        return httpx.Response(200, json=real_body())
+
+    fake_gemini_http_like_main(monkeypatch, handler)
+    response = client.post("/ask", json={"prompt": "hello"})
+    [row] = db.fetch_requests()
+
+    assert response.status_code == 502
+    assert response.json()["detail"]["status"] == db.STATUS_CONNECTION_ERROR
+    assert row["status"] == db.STATUS_CONNECTION_ERROR
+    assert row["http_status"] is None
+    assert row["error_message"] is None
 
 
 def test_real_sdk_http_error_in_a_list_keeps_metadata_only(monkeypatch, client):

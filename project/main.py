@@ -13,13 +13,13 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from google import genai
-from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, ValidationError, field_validator, model_validator
 
 import db
 from cache import semantic
 from compressor import pipeline
 from compressor.compressor_service import CompressorService
-from gemini_parse import fill_from_error, fill_from_interaction, reply_text
+from gemini_parse import UnreadableReply, fill_from_error, fill_from_interaction, reply_text
 from kb import manage as kb_manage
 from kb.chunk import CHUNKERS, DEFAULT_STRATEGY as DEFAULT_KB_STRATEGY
 from kb.retrieve import retrieve
@@ -102,7 +102,29 @@ client = genai.Client(
     ),
 )
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
-model_package = ModelPackage(pricing=None, tokenizer=GeminiTokenCounter(client, model=MODEL))
+
+
+class _TokenCounter(GeminiTokenCounter):
+    """GeminiTokenCounter, but a 200 reply with no count in it (e.g. a page from a
+    proxy in between) fails as Gemini's error, like the same reply to
+    interactions.create does, not as ours."""
+
+    def count(self, text):
+        try:
+            tokens = super().count(text)
+        except (json.JSONDecodeError, ValidationError, TypeError, AttributeError, IndexError) as exc:
+            # models.count_tokens reads a 200 reply with json.loads, then into its
+            # CountTokensResponse, which refuses e.g. a count that isn't a number.
+            # Its reading code breaks on a reply of another shape, e.g. a bare 5 or
+            # true, or a count inside an object. We only give it a str, which it
+            # always sends, so these come from the reply.
+            raise UnreadableReply("the token count reply can't be read") from exc
+        if not isinstance(tokens, int):  # e.g. an empty reply, which it reads as {}
+            raise UnreadableReply("the token count reply has no count")
+        return tokens
+
+
+model_package = ModelPackage(pricing=None, tokenizer=_TokenCounter(client, model=MODEL))
 # soft_output_limit when the client doesn't send one. The limit is an opt-in
 # add-on: off by default, so compression "none" stays an unchanged prompt. When
 # a client sends one, the prompt asks Gemini to aim for that many output tokens
