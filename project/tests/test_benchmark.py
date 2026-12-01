@@ -565,6 +565,44 @@ def test_explicit_saved_replies_can_be_regraded(monkeypatch, tmp_path):
     assert meta["graded_at"] >= original_meta["started_at"]
 
 
+def _saved(out):
+    return {path.name: path.read_bytes() for path in out.iterdir() if path.suffix in {".jsonl", ".json"}}
+
+
+def test_a_regrade_with_a_test_that_no_longer_exists_changes_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: ok_reply("22.22"))
+    out = run.run(run_args(tmp_path, tests=["control_short"], repeats=3, save_replies=True))
+    rows = _rows(out)
+    rows[1]["test"] = "old_renamed_case"  # renamed or removed since the run
+    (out / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    before = _saved(out)
+
+    with pytest.raises(SystemExit, match="old_renamed_case"):
+        run.grade(out, use_judge=False)
+    assert _saved(out) == before
+
+
+def test_an_interrupted_regrade_keeps_the_old_grades(monkeypatch, tmp_path):
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: ok_reply("twenty-two point two"))
+    out = run.run(run_args(tmp_path, tests=["control_short"], repeats=3, save_replies=True))
+    before = _saved(out)
+    files = sorted(out.iterdir())
+    asked = []
+
+    def judge(question, expected, reply, api_key):
+        asked.append(reply)
+        if len(asked) == 2:
+            raise KeyboardInterrupt  # Ctrl-C while waiting for Jev
+        return {"probability": 0.95, "model": "typesafe/jev-1.13", "cost": 0}
+
+    monkeypatch.setattr(run, "judge", judge)
+    monkeypatch.setenv("OPEN_ROUTER_KEY", "fake")
+    with pytest.raises(KeyboardInterrupt):
+        run.grade(out)
+    assert _saved(out) == before
+    assert sorted(out.iterdir()) == files  # no partial file left behind
+
+
 @pytest.mark.parametrize("threshold", [-0.1, 1.1, float("nan")])
 def test_invalid_regrade_threshold_is_rejected_before_reading_or_rewriting(tmp_path, threshold):
     with pytest.raises(SystemExit, match="threshold must be between"):

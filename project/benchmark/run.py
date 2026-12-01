@@ -333,7 +333,10 @@ def _call(client, db, case, pipeline_name, args, cache_mode="off"):
 
 
 def grade(out, use_judge=True, threshold=0.8):
-    """Regrade an explicitly retained run. The default run grades replies in memory."""
+    """Regrade an explicitly retained run. The default run grades replies in memory.
+
+    graded.jsonl is only replaced once every reply is graded, so a regrade that
+    fails or is stopped part way keeps the old grades and Jev verdicts."""
     if not 0 <= threshold <= 1:
         sys.exit("threshold must be between 0 and 1")
     out = Path(out)
@@ -342,10 +345,20 @@ def grade(out, use_judge=True, threshold=0.8):
     if any("reply" not in row for row in rows):
         sys.exit("Replies were not retained. Use report to rebuild this run's report; "
                  "future runs need --save-replies for regrading.")
+    # before any Jev call: a case renamed or removed since the run can't grade its replies
+    gone = sorted({row["test"] for row in rows if row["status"] == "ok"} - set(case_lib.TESTS))
+    if gone:
+        sys.exit(f"No test is called {', '.join(gone)} now, so this run can't be regraded. "
+                 "Use report to rebuild its report from the old grades.")
     meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
-    with open(out / "graded.jsonl", "w", encoding="utf-8") as graded:
-        for row in rows:
-            graded.write(json.dumps(_grade_row(row, api_key=api_key, threshold=threshold)) + "\n")
+    new = out / "graded.jsonl.new"
+    try:
+        with open(new, "w", encoding="utf-8") as graded:
+            for row in rows:
+                graded.write(json.dumps(_grade_row(row, api_key=api_key, threshold=threshold)) + "\n")
+        os.replace(new, out / "graded.jsonl")
+    finally:
+        new.unlink(missing_ok=True)
     meta.update(judge_enabled=bool(api_key), judge_threshold=threshold, graded_at=_now())
     _write_json(out / "meta.json", meta)
     print(f"graded {len(rows)} replies")
