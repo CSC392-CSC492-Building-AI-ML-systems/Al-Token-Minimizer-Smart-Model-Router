@@ -97,6 +97,17 @@ def test_invalid_python_passes_through(source):
     assert compress_code_blocks(prompt) == prompt
 
 
+@pytest.mark.parametrize("source", [
+    "x = " + "-" * 7000 + "1\n",
+    "x = " + "not " * 20000 + "True\n",
+    "f = " + "lambda: " * 20000 + "0\n",
+], ids=["unary-minus", "not", "lambda"])
+def test_too_deeply_nested_python_passes_through(source):
+    # Python's parser raises MemoryError, not SyntaxError, for these
+    prompt = fenced(source)
+    assert compress_code_blocks(prompt) == prompt
+
+
 def test_python_does_not_execute_prompt_code(tmp_path):
     destination = tmp_path / "must-not-exist"
     source = f"from pathlib import Path\n\nPath({str(destination)!r}).write_text('oops')\n"

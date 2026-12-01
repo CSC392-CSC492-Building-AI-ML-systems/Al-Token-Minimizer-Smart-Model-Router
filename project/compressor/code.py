@@ -164,8 +164,9 @@ def _compress_block(source, language):
             return _compress_python(source)
         if language in {"javascript", "js"}:
             return _compress_javascript(source)
-    except (UnicodeError, RecursionError, ValueError):
-        # Prompt snippets may be incomplete, malformed, or too deeply nested.
+    except (UnicodeError, RecursionError, MemoryError, ValueError):
+        # Prompt snippets may be incomplete, malformed, or too deeply nested
+        # (Python's parser raises MemoryError when nesting overflows its stack).
         # Compression must not prevent the model from receiving those snippets.
         pass
     return source
