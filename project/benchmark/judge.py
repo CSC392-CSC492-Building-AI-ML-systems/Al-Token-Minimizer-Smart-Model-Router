@@ -28,7 +28,8 @@ _CRITERIA = {
 def judge(question, expected, reply, api_key, timeout=60):
     """Return {"probability": P(reply is acceptable), "model": ..., "cost": ...}.
 
-    Raises httpx.HTTPError if the request fails, KeyError if the answer is missing.
+    Raises httpx.HTTPError if the request fails, KeyError if the answer is missing,
+    ValueError if it isn't a number.
     """
     response = httpx.post(
         JEV_URL,
@@ -48,8 +49,12 @@ def judge(question, expected, reply, api_key, timeout=60):
     )
     response.raise_for_status()
     body = response.json()
+    probability = body["answers"]["matches"]["noul"]
+    # anything else (null, "0.9") would fail the run when it's compared to the threshold
+    if not isinstance(probability, (int, float)) or isinstance(probability, bool):
+        raise ValueError(f"Jev answered {type(probability).__name__}, not a probability")
     return {
-        "probability": body["answers"]["matches"]["noul"],
+        "probability": probability,
         "model": body.get("model"),
         "cost": (body.get("usage") or {}).get("cost"),
     }

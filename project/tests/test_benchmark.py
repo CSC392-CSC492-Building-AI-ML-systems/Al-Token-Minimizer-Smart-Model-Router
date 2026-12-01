@@ -287,6 +287,25 @@ def test_jev_only_asked_about_failed_judgeable_checks(monkeypatch, tmp_path):
     assert graded["verbose_json"]["passed"] is False
 
 
+@pytest.mark.parametrize("answer", [None, "0.95", {"p": 0.95}, True])
+def test_a_jev_answer_that_isnt_a_probability_is_a_jev_error(monkeypatch, tmp_path, answer):
+    # judge.py's own request, with OpenRouter's reply faked
+    from benchmark import judge
+
+    body = {"answers": {"matches": {"noul": answer}}, "model": "typesafe/jev-1.13"}
+    reply = SimpleNamespace(raise_for_status=lambda: None, json=lambda: body)
+    monkeypatch.setattr(judge, "httpx", SimpleNamespace(post=lambda *args, **kwargs: reply))
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: ok_reply("twenty-two point two"))
+    monkeypatch.setenv("OPEN_ROUTER_KEY", "fake")
+
+    out = run.run(run_args(tmp_path, tests=["control_short"], repeats=1, no_judge=False))
+
+    [row] = _rows(out, "graded.jsonl")
+    assert row["jev"] == {"error": "ValueError"}
+    assert row["passed"] is False
+    assert "Jev error: ValueError" in (out / "report.md").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("value", ["your-key-here", ""])
 def test_no_real_open_router_key_grades_with_the_checks_only(monkeypatch, capsys, value):
     # "your-key-here" is what an older .env.example had, so copies of it still do
