@@ -73,6 +73,22 @@ def _whole_strings(tokens, source):
     return result
 
 
+def _f_string_nodes(tree):
+    """Yield every node inside an f-string in tree once, however deep they nest.
+
+    Python 3.12 and later allow f-strings nested about 150 deep (PEP 701), so
+    walking each one again for every f-string around it could read a node 150
+    times.
+    """
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.JoinedStr):
+            yield from ast.walk(node)
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+
+
 def _join_python(tokens):
     """Join tokens with the spacing of tokenize.untokenize's compat mode.
 
@@ -144,8 +160,7 @@ def _compress_python(source):
             # Python 3.10 and 3.11 return an f-string as one STRING token, so
             # the names in its replacement fields are only found in the AST.
             {getattr(node, "id", None), getattr(node, "attr", None), getattr(node, "arg", None)} & _SOURCE_REFLECTION
-            for string in ast.walk(original) if isinstance(string, ast.JoinedStr)
-            for node in ast.walk(string)
+            for node in _f_string_nodes(original)
         ):
             # Tool directives can depend on line numbers and indentation, which
             # AST equality alone does not capture. Source reflection does too.

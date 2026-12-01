@@ -155,12 +155,46 @@ def test_python_tool_directives_keep_original_indentation_and_lines(directive):
                "    print(f'{inspect.getsource(example)}')\n"),
     ("python", "def example():\n    return 42\n\nif __name__ == '__main__':\n"
                "    print(f'line {example.__code__.co_firstlineno}')\n"),
+    # and in an f-string nested in one, or in a format spec, which is an f-string in the AST
+    ("python", "import inspect\n\ndef example():\n    return 42\n\nif __name__ == '__main__':\n"
+               "    print(f\"{f'{inspect.getsource(example)}'}\")\n"),
+    ("python", "import inspect\n\ndef example():\n    return 42\n\nif __name__ == '__main__':\n"
+               "    print(f'{example():{len(inspect.getsource(example))}}')\n"),
+    # with an alias, getsource is only in the import, which the AST check doesn't read
+    ("python", "from inspect import getsource as gs\n\ndef example():\n    return 42\n\nif __name__ == '__main__':\n"
+               "    print(gs(example))\n"),
     ("js", "function example( ) {\n    return 42;\n}\nconsole.log(example.toString());\n"),
     ("js", "function example( ) {\n    return 42;\n}\nFunction.prototype.toString.call(example);\n"),
 ])
 def test_known_source_reflection_passes_through(language, source):
     prompt = fenced(source, language)
     assert compress_code_blocks(prompt) == prompt
+
+
+@pytest.mark.parametrize("quotes", [
+    ("'", '"', "'''", '"""'),  # as deep as Python 3.10 and 3.11 allow
+    pytest.param(('"',) * 20, marks=SINCE_3_12),
+], ids=["quote-kinds", "same-quotes"])
+def test_python_reflection_check_reads_each_node_once(monkeypatch, quotes):
+    # Python 3.12 and later allow f-strings nested about 150 deep (PEP 701), so
+    # reading each again for every f-string around it made such a block slow
+    text = "[" + ", ".join(["item"] * 20) + "]"
+    for quote in quotes:
+        text = f"f{quote}{{{text}}}{quote}"
+    source = f"def items(item):\n\n    return {text}\n"
+    nodes = sum(1 for _ in ast.walk(ast.parse(source)))
+    read = []
+
+    def children(node, real=ast.iter_child_nodes):
+        read.append(node)
+        return real(node)
+
+    with monkeypatch.context() as patch:
+        # ast.walk gets each node's children from iter_child_nodes
+        patch.setattr(ast, "iter_child_nodes", children)
+        compressed = contents(compress_code_blocks(fenced(source)))
+    assert compressed == f"def items (item ):\n return {text}\n"
+    assert len(read) == nodes
 
 
 @pytest.mark.parametrize("source", [
