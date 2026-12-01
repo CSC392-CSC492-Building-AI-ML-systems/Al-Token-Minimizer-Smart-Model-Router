@@ -18,7 +18,7 @@ from kb.load import kb_version, load_corpus
 
 logger = logging.getLogger(__name__)
 
-_indexes = {}  # strategy -> (meta, vectors), filled by get_index
+_indexes = {}  # strategy -> (stamp of its index.json, (meta, vectors)), filled by get_index
 
 
 def load_index(strategy=DEFAULT_STRATEGY, index_dir=None):
@@ -35,17 +35,30 @@ def load_index(strategy=DEFAULT_STRATEGY, index_dir=None):
     return meta, vectors
 
 
+def _stamp(strategy):
+    """Changes when a build saves the index: index.json is renamed into place last."""
+    try:
+        info = (Path(INDEX_DIR) / strategy / "index.json").stat()
+    except FileNotFoundError:
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_size
+
+
 def get_index(strategy=DEFAULT_STRATEGY):
-    """The saved index, loaded once per process. Warns if the corpus changed since it was built."""
-    if strategy not in _indexes:
+    """The saved index, loaded on first use and again after a build replaces it, also a
+    build in another process (another server worker, python -m kb.embed). Warns if
+    the corpus changed since it was built."""
+    stamp = _stamp(strategy)  # before reading, so an index saved meanwhile is read next time
+    cached = _indexes.get(strategy)
+    if cached is None or cached[0] != stamp:
         meta, vectors = load_index(strategy)
         if meta["kb_version"] != kb_version(load_corpus()):
             logger.warning(
                 "The %s index is out of date, rebuild it with: uv run python -m kb.embed --strategy %s",
                 strategy, strategy,
             )
-        _indexes[strategy] = meta, vectors
-    return _indexes[strategy]
+        cached = _indexes[strategy] = stamp, (meta, vectors)
+    return cached[1]
 
 
 def retrieve(question, k=3, strategy=DEFAULT_STRATEGY, index=None):

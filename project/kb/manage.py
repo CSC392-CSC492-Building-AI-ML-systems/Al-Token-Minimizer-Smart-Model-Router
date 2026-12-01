@@ -5,8 +5,9 @@ listed but not changed here; pages added by users go to kb/user_corpus/
 (gitignored). A page is stored as Markdown, so plain text uploads work too.
 
 After a change, rebuild() re-embeds the corpus for the default strategy and for
-any other strategy that already has an index, and swaps the new index into
-kb.retrieve, so /ask uses it without a server restart.
+any other strategy that already has an index. kb.retrieve loads the new index
+the next time it's used, in every server worker, so /ask uses it without a
+server restart.
 """
 
 import logging
@@ -101,10 +102,13 @@ _waiting = False  # a rebuild is waiting for _build_lock (guarded by _status_loc
 
 
 def status():
-    """Whether the index is being rebuilt, and whether it matches the pages on disk."""
+    """Whether the index is being rebuilt, and whether it matches the pages on disk.
+    A build in another process (another server worker, python -m kb.embed) counts
+    as rebuilding too."""
     with _status_lock:
         current = dict(_status)
-    current["state"] = "rebuilding" if current.pop("pending") else current["state"]
+    if current.pop("pending") or embed.building(embed.INDEX_DIR):
+        current["state"] = "rebuilding"
     current["kb_version"] = kb_version(load_corpus())
     try:
         meta, _ = retrieve.get_index(DEFAULT_STRATEGY)
@@ -129,9 +133,10 @@ def _strategies(index_dir):
 
 
 def rebuild(index_dir=None):
-    """Re-embed the corpus and swap the new index in. Runs in the background after
-    every change; changes made during a rebuild share one rebuild after it, so a
-    burst of uploads doesn't hold a server thread per upload while they queue."""
+    """Re-embed the corpus and save the new index, which every server worker then
+    loads (see retrieve.get_index). Runs in the background after every change;
+    changes made during a rebuild share one rebuild after it, so a burst of
+    uploads doesn't hold a server thread per upload while they queue."""
     global _waiting
     index_dir = embed.INDEX_DIR if index_dir is None else index_dir
     with _status_lock:
@@ -146,8 +151,7 @@ def rebuild(index_dir=None):
                 _waiting = False  # changes from here on need the next rebuild
             start = time.perf_counter()  # times the build, not the wait for the one before it
             for strategy in _strategies(index_dir):
-                meta, vectors = embed.build_index(strategy, index_dir)
-                retrieve._indexes[strategy] = meta, vectors  # /ask uses it from now on
+                embed.build_index(strategy, index_dir)
         with _status_lock:
             _status.update(state="ready", error=None, built_at=time.time(),
                            seconds=round(time.perf_counter() - start, 1))

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from filelock import FileLock
 
 os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs one at import
 
@@ -309,6 +310,86 @@ def test_builds_of_one_index_at_the_same_time_take_turns(kb_dirs, monkeypatch):
     # both files come from the same build
     np.testing.assert_allclose(vectors, FakeModel().encode([chunk["text"] for chunk in meta["chunks"]]))
     assert not list((index / "token").glob("*.tmp"))
+
+
+def test_an_index_rebuilt_by_another_worker_is_used(kb_dirs):
+    """With several server workers, only the one that handles a change rebuilds the
+    index. The others must use the new index too, and stop using a deleted page."""
+    _, _, index = kb_dirs
+    embed.build_index("token", index)
+    assert manage.status()["chunks"] == 1  # this worker has loaded the index
+
+    manage.add_page("zebras", "Zebras have black and white stripes.")
+    embed.build_index("token", index)  # what another worker's rebuild does
+    current = manage.status()
+    assert current["up_to_date"] and current["chunks"] == 2
+    assert retrieve.retrieve("zebras stripes", k=1, strategy="token")[0]["page"] == "zebras.md"
+
+    manage.delete_page("zebras.md")
+    embed.build_index("token", index)
+    current = manage.status()
+    assert current["up_to_date"] and current["chunks"] == 1
+    assert [hit["page"] for hit in retrieve.retrieve("zebras stripes", k=3, strategy="token")] == ["builtin.md"]
+
+
+LOCK_CHECKS = {"flock": embed.fcntl, "no-fcntl": None}  # how building() checks a lock; None as on Windows
+
+
+@pytest.mark.parametrize("check", LOCK_CHECKS)
+def test_status_says_rebuilding_while_another_worker_builds(kb_dirs, monkeypatch, check):
+    _, _, index = kb_dirs
+    monkeypatch.setattr(embed, "fcntl", LOCK_CHECKS[check])
+    embed.build_index("token", index)
+    with FileLock(index / "token" / "build.lock"):  # held by another worker's build
+        assert manage.status()["state"] == "rebuilding"
+    assert manage.status()["state"] == "ready"
+
+
+def test_status_checks_at_the_same_time_dont_look_like_a_build(kb_dirs, monkeypatch):
+    """GET /kb/status and /kb/pages run in parallel threads and workers, and each checks
+    the build locks. Here two checks hold a lock at the same time, with no build."""
+    fcntl = pytest.importorskip("fcntl")
+    _, _, index = kb_dirs
+    embed.build_index("token", index)
+    both_hold_it = threading.Barrier(2, timeout=5)
+    real_flock, held_together = fcntl.flock, []
+
+    def flock(fd, operation):
+        real_flock(fd, operation)
+        if operation != fcntl.LOCK_UN and threading.current_thread().name == "check":
+            try:
+                both_hold_it.wait()
+                held_together.append(fd)
+            except threading.BrokenBarrierError:  # the other check couldn't take it
+                pass
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(embed.building(index)), name="check")
+               for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert results == [False, False]
+    assert len(held_together) == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="about Unix file modes")
+@pytest.mark.parametrize("check", LOCK_CHECKS)
+def test_a_build_lock_the_server_cant_write_is_checked_too(kb_dirs, monkeypatch, check):
+    """An index built by another account (e.g. with sudo) leaves a build.lock this
+    server can only read."""
+    _, _, index = kb_dirs
+    monkeypatch.setattr(embed, "fcntl", LOCK_CHECKS[check])
+    embed.build_index("token", index)
+    lock = index / "token" / "build.lock"
+    with FileLock(lock):  # that account's build
+        lock.chmod(0o444)
+        during = manage.status()["state"]
+    assert manage.status()["state"] == "ready"
+    if check == "flock":  # needs only read access, so it sees that build too
+        assert during == "rebuilding"
 
 
 def test_index_files_that_dont_match_are_rejected(kb_dirs):

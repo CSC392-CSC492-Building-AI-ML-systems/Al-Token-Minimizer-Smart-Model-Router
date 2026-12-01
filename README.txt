@@ -124,7 +124,8 @@ latency_kb_ms is the time retrieval took. The chunks are part of the prompt, so
 they're counted in input_tokens_raw and are part of both caches' identity.
 
 The index isn't committed. Build it once, and again after changing kb/corpus/
-(the server logs a warning when an index is out of date):
+(the server logs a warning when an index is out of date, and switches to a new
+one without a restart):
 
     uv run python -m kb.embed --strategy all
 
@@ -132,8 +133,8 @@ Adding pages: the Knowledge Hub tab in the UI (ui.py) uploads or pastes
 Markdown/text pages, lists them, removes added ones and searches the index.
 Added pages are saved to kb/user_corpus/ (gitignored; built-in pages in
 kb/corpus/ are read-only there), and the index is rebuilt in the background
-(about 20 seconds) and swapped in, so /ask uses it without a restart. The same
-actions are API endpoints (kb/manage.py does the work):
+(about 20 seconds) and swapped in, so /ask uses it without a restart, in every
+server worker. The same actions are API endpoints (kb/manage.py does the work):
 
     GET    /kb/pages            pages and index status
     POST   /kb/pages            {"name": ..., "text": ...}, adds or replaces a page

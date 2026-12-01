@@ -6,15 +6,21 @@ Run from the project folder:
 """
 
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
 
 import numpy as np
-from filelock import FileLock  # installed with sentence-transformers (huggingface_hub and torch use it)
+from filelock import FileLock, Timeout  # installed with sentence-transformers (huggingface_hub and torch use it)
 
 from kb.chunk import CHUNKERS, DEFAULT_STRATEGY, chunk_pages
 from kb.load import kb_version, load_corpus
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
 
 EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"  # same model as the semantic cache
 INDEX_DIR = Path(__file__).parent / "index"
@@ -65,6 +71,39 @@ def build_index(strategy=DEFAULT_STRATEGY, index_dir=INDEX_DIR, folders=None):
         os.replace(out / "index.npy.tmp", out / "index.npy")
         os.replace(out / "index.json.tmp", out / "index.json")
     return meta, vectors
+
+
+def building(index_dir=INDEX_DIR):
+    """Whether an index in index_dir is being built now, in this or another process."""
+    for lock in Path(index_dir).glob("*/build.lock"):  # only ones a build made, so this creates no files
+        if _held(lock):
+            return True
+    return False
+
+
+def _held(lock):
+    """Whether a build holds the lock. Checks take a shared lock, so checks made at the
+    same time (status() runs in parallel threads and workers) don't take each other for
+    a build, and they need no write access to a lock file another account made."""
+    if fcntl is None:  # Windows: take the lock instead, waiting out another check's brief hold
+        try:
+            with FileLock(lock, timeout=0.05, poll_interval=0.01):
+                return False
+        except Timeout:
+            return True
+        except OSError:  # e.g. another account's lock file, which this one can't open for writing
+            return False
+    try:
+        fd = os.open(lock, os.O_RDONLY)
+    except OSError:  # e.g. not readable, so there's no telling
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)  # a build holds it exclusively (FileLock uses flock)
+    except OSError as exc:
+        return exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES)  # some file systems say EACCES
+    finally:
+        os.close(fd)
+    return False
 
 
 if __name__ == "__main__":
