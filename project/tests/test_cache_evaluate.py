@@ -1,5 +1,7 @@
 """Semantic cache evaluation checks that don't need the embedding model."""
 
+import argparse
+import json
 import math
 
 import pytest
@@ -63,3 +65,27 @@ def test_evaluate_lists_misses_and_wrong_hits(monkeypatch):
     assert [c["new"] for c in result["wrong_hits"]] == ["cc"]
     assert [row["hits"] for row in result["sweep"]] == [1, 2]
     assert [row["false_hits"] for row in result["sweep"]] == [0, 2]
+
+
+def test_a_pair_never_compared_has_no_distance_so_the_result_is_standard_json(monkeypatch, capsys):
+    monkeypatch.setattr(evaluate, "SHOULD_HIT", [("What is 17 + 25?", "What is 17 * 25?"), ("b", "bb")])
+    monkeypatch.setattr(evaluate, "SHOULD_NOT_HIT", [("c", "cc")])
+    angle = {"What is 17 + 25?": 0, "What is 17 * 25?": 0, "b": 0, "bb": 1.2, "c": 0, "cc": 1.5}
+
+    def embed_many(texts):
+        return [[math.cos(angle[t]), math.sin(angle[t])] for t in texts]
+
+    result = evaluate.evaluate(embed_many, threshold=0.04, sweep=(0.04,))
+    assert [(c["new"], c["distance"]) for c in result["missed"]] == [("What is 17 * 25?", None), ("bb", 0.6376)]
+    json.dumps(result, allow_nan=False)  # raises for inf or NaN, which JSON doesn't have
+
+    evaluate._print(result)  # still shown as inf, after the pairs that were compared
+    missed = capsys.readouterr().out.split("would miss")[1].splitlines()[1:3]
+    assert missed == ["  0.638  'b' -> 'bb'", "  inf  'What is 17 + 25?' -> 'What is 17 * 25?'"]
+
+
+def test_threshold_argument():
+    assert evaluate._threshold("0") == 0 and evaluate._threshold("0.15") == 0.15 and evaluate._threshold("2") == 2
+    for bad in ["nan", "inf", "-0.1", "2.5", "", "a lot"]:  # nan and inf would also print NaN and Infinity
+        with pytest.raises(argparse.ArgumentTypeError):
+            evaluate._threshold(bad)

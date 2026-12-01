@@ -12,7 +12,7 @@ Questions are embedded with the cache's own model and compared by cosine
 distance, as Redis does, so this needs the embedding model but not Redis or
 Gemini. A case is a hit when the distance is at or under the threshold. Like
 the cache, two questions with different numbers or operators never hit: their
-distance shows as inf.
+distance shows as inf (null in --json, as JSON has no infinity).
 
     hit rate        share of "should hit" cases that hit (higher saves more)
     false hit rate  share of "should not hit" cases that hit (each one returns
@@ -123,20 +123,40 @@ def score(hit_distances, miss_distances, threshold):
 
 def evaluate(embed_many, threshold, sweep=()):
     """Score the cases at `threshold` (and at each `sweep` threshold).
-    `embed_many` takes a list of texts and returns their vectors."""
+    `embed_many` takes a list of texts and returns their vectors. A listed
+    case's distance is None for a pair the cache never compares (inf in
+    distances()), so the result stays standard JSON."""
     hit_d = distances(embed_many, SHOULD_HIT)
     miss_d = distances(embed_many, SHOULD_NOT_HIT)
     result = score(hit_d, miss_d, threshold)
     result["missed"] = [
-        {"cached": a, "new": b, "distance": round(d, 4)}
+        {"cached": a, "new": b, "distance": round(d, 4) if math.isfinite(d) else None}
         for (a, b), d in zip(SHOULD_HIT, hit_d) if d > threshold
     ]
     result["wrong_hits"] = [
-        {"cached": a, "new": b, "distance": round(d, 4)}
+        {"cached": a, "new": b, "distance": round(d, 4) if math.isfinite(d) else None}
         for (a, b), d in zip(SHOULD_NOT_HIT, miss_d) if d <= threshold
     ]
     result["sweep"] = [score(hit_d, miss_d, t) for t in sweep]
     return result
+
+
+def _distance(case):
+    """A listed case's distance, inf where the pair is never compared."""
+    return math.inf if case["distance"] is None else case["distance"]
+
+
+def _threshold(text):
+    """argparse type for --threshold: a cosine distance from 0 to 2, as for
+    SEMANTIC_CACHE_DISTANCE_THRESHOLD. A threshold of inf would count the pairs
+    the cache never compares as hits, and NaN or inf can't be written as JSON."""
+    try:
+        threshold = float(text)
+    except ValueError:
+        threshold = None
+    if threshold is None or not 0 <= threshold <= 2:  # (not <= turns away NaN too)
+        raise argparse.ArgumentTypeError(f"expected a number from 0 to 2, got {text!r}")
+    return threshold
 
 
 def _print(result):
@@ -147,12 +167,12 @@ def _print(result):
     )
     if result["wrong_hits"]:
         print("\nWould return the wrong answer:")
-        for case in sorted(result["wrong_hits"], key=lambda c: c["distance"]):
-            print(f"  {case['distance']:.3f}  {case['cached']!r} -> {case['new']!r}")
+        for case in sorted(result["wrong_hits"], key=_distance):
+            print(f"  {_distance(case):.3f}  {case['cached']!r} -> {case['new']!r}")
     if result["missed"]:
         print("\nRewordings it would miss (fresh answer, no saving):")
-        for case in sorted(result["missed"], key=lambda c: c["distance"]):
-            print(f"  {case['distance']:.3f}  {case['cached']!r} -> {case['new']!r}")
+        for case in sorted(result["missed"], key=_distance):
+            print(f"  {_distance(case):.3f}  {case['cached']!r} -> {case['new']!r}")
     if result["sweep"]:
         print(f"\n{'threshold':>9}  {'hit rate':>8}  {'false hit rate':>14}")
         for row in result["sweep"]:
@@ -166,11 +186,11 @@ if __name__ == "__main__":
     from cache.semantic import _distance_threshold, _get_vectorizer
 
     parser = argparse.ArgumentParser(description="Score the semantic cache on reworded and look-alike questions.")
-    parser.add_argument("--threshold", type=float, help="distance for a hit (default: the configured one)")
+    parser.add_argument("--threshold", type=_threshold, help="distance for a hit, 0 to 2 (default: the configured one)")
     parser.add_argument("--sweep", action="store_true", help="also score a range of thresholds")
     parser.add_argument("--json", action="store_true", help="print the result as JSON")
     args = parser.parse_args()
 
     threshold = _distance_threshold() if args.threshold is None else args.threshold
     result = evaluate(_get_vectorizer().embed_many, threshold, SWEEP if args.sweep else ())
-    print(json.dumps(result, indent=2)) if args.json else _print(result)
+    print(json.dumps(result, indent=2, allow_nan=False)) if args.json else _print(result)
