@@ -57,7 +57,8 @@ an HTTP error and detail containing status and request_id. A Gemini call that
 takes longer than GEMINI_TIMEOUT_SECONDS (default 120) fails with 504 and status
 timeout, instead of waiting forever on a dead connection. Partial model
 responses remain marked not_completed in telemetry and are never cached.
-An empty prompt and invalid request settings return 422 before provider calls.
+An empty prompt, text that isn't valid Unicode (e.g. a JSON "\udce9" escape on its
+own), and invalid request settings return 422 before provider calls.
 GET /ask?prompt=... remains compatible, uses the configured default compression,
 and bypasses the response cache. Prefer POST to keep prompts out of URLs.
 

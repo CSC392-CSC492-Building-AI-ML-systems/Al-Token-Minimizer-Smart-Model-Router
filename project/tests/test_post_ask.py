@@ -6,6 +6,7 @@ Run from the project folder:
     uv run --with pytest pytest tests/test_post_ask.py -v
 """
 
+import json
 import os
 import sqlite3
 from types import SimpleNamespace
@@ -208,6 +209,25 @@ def test_ask_rejects_an_empty_prompt(monkeypatch, client, prompt):
     monkeypatch.setattr(main.client.interactions, "create", lambda **kw: ok_reply())
     assert client.post("/ask", json={"prompt": prompt}).status_code == 422
     assert client.get("/ask", params={"prompt": prompt}).status_code == 422
+    assert db.fetch_requests() == []
+
+
+@pytest.mark.parametrize("body", [
+    {"prompt": "caf\udce9"},  # a Latin-1 byte read in a C locale
+    {"prompt": "x\ud83d"},  # the first half of an emoji
+    {"prompt": "hello", "system": "caf\udce9"},
+    {"prompt": "hello", "cache": "caf\udce9"},  # the 422 for any field sends the input back
+])
+def test_ask_rejects_text_that_isnt_unicode(monkeypatch, client, body):
+    sent = []
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kw: sent.append(kw) or ok_reply())
+
+    # json.dumps sends the lone surrogate as a \u escape, which is valid JSON
+    response = client.post("/ask", content=json.dumps(body), headers={"Content-Type": "application/json"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"]
+    assert sent == []
     assert db.fetch_requests() == []
 
 

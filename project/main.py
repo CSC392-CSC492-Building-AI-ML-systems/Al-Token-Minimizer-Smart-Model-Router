@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import time
@@ -7,7 +8,10 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from google import genai
 from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
@@ -45,6 +49,20 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request, exc):
+    try:
+        return await request_validation_exception_handler(request, exc)  # FastAPI's own 422
+    except UnicodeEncodeError:
+        # That sends the bad input back as UTF-8, which half a surrogate pair can't be
+        # (e.g. {"prompt": "caf\udce9"}), and the request would fail with a 500.
+        # json.dumps escapes it instead.
+        body = json.dumps({"detail": jsonable_encoder(exc.errors())})
+        return Response(body, status_code=422, media_type="application/json")
+
+
 api_key = os.environ.get("GEMINI_API_KEY")
 if not api_key:
     raise RuntimeError("GEMINI_API_KEY not set, copy .env.example to .env and add your key")
@@ -103,6 +121,29 @@ def _ms_since(start):
     return (time.perf_counter() - start) * 1000
 
 
+def _unicode(text: str) -> str:
+    # JSON can escape half of a surrogate pair on its own ("\udce9", which is what
+    # Python reads a non-UTF-8 byte as in a C locale). Gemini and the embedding
+    # model can't take that, so it would fail as a 502 or 500.
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("the text isn't valid Unicode") from None
+    return text
+
+
+def _not_blank(prompt: str) -> str:
+    if not prompt.strip():
+        raise ValueError("the prompt is empty")
+    return prompt
+
+
+# Request checks: a 422 before anything is sent to Gemini or saved
+UnicodeText =Annotated[str, AfterValidator(_unicode)]
+PromptText = Annotated[UnicodeText, AfterValidator(_not_blank)]
+SoftOutputLimit = Annotated[int | None, Field(gt=0, le=MAX_SOFT_OUTPUT_LIMIT)]
+
+
 # NOTE ON KEEPING TRACK OF STUFF TO WRITE TO THE DB:co to keep track of all the different fields before writing to the sqlite for a
 # specific request, use the RequestRecord object (not sure if it's worth having
 # this, maybe just a dict is enough?). it's one record per request, save it once
@@ -112,17 +153,6 @@ def _ms_since(start):
 #   record.status = db.STATUS_OK 
 #   .........
 #   db.insert_request(record) <-- this actually saves to the sqlite
-def _not_blank(prompt: str) -> str:
-    if not prompt.strip():
-        raise ValueError("the prompt is empty")
-    return prompt
-
-
-# For both /ask endpoints: 422 before anything is sent to Gemini
-PromptText = Annotated[str, AfterValidator(_not_blank)]
-SoftOutputLimit = Annotated[int | None, Field(gt=0, le=MAX_SOFT_OUTPUT_LIMIT)]
-
-
 @app.get("/ask")
 def ask(
     prompt: Annotated[PromptText, Query()],
@@ -141,7 +171,7 @@ def ask(
 
 class AskRequest(BaseModel):
     prompt: PromptText
-    system: str | None = None  # sent as Gemini's system_instruction
+    system: UnicodeText | None = None  # sent as Gemini's system_instruction
     # Presets are shortcuts for ordered stages; callers can choose either form.
     compression: str | None = None
     stages: list[str] | None = None
@@ -451,8 +481,8 @@ def telemetry_summary(
 
 
 class KbPage(BaseModel):
-    name: str
-    text: str
+    name: UnicodeText
+    text: UnicodeText  # saved as UTF-8, which half a surrogate pair can't be written as
 
 
 @app.get("/kb/pages")

@@ -8,6 +8,7 @@ Run from the project folder:
 """
 
 import hashlib
+import json
 import os
 import threading
 import time
@@ -233,6 +234,16 @@ def test_http_errors(client):
     assert client.post("/kb/pages", json={"name": "a", "text": ""}).status_code == 400
     assert client.post("/kb/pages", json={"name": "a"}).status_code == 422
     assert client.delete("/kb/pages/builtin.md").status_code == 404
+
+
+@pytest.mark.parametrize("page", [{"name": "notes", "text": "caf\udce9"}, {"name": "caf\udce9", "text": "menu"}])
+def test_a_page_that_isnt_unicode_is_refused(kb_dirs, client, page):
+    _, user, _ = kb_dirs
+    # json.dumps sends the lone surrogate as a \u escape, which is valid JSON
+    response = client.post("/kb/pages", content=json.dumps(page), headers={"Content-Type": "application/json"})
+
+    assert response.status_code == 422
+    assert not user.exists() or list(user.iterdir()) == []
 
 
 def test_search_without_an_index_says_so(client):
