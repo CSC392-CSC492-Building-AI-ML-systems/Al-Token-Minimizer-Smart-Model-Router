@@ -1,4 +1,5 @@
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -43,7 +44,8 @@ def test_save_report_writes_run_metadata_and_cases(tmp_path, monkeypatch):
 
     assert report_path.parent.parent == tmp_path
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    assert report["report_version"] == 4
+    assert report["report_version"] == 5
+    assert report["complete"] is True and report["error"] is report["failed_case"] is None
     assert report["model"] == "gemini-test"
     assert report["context_mode"] == "fixed"
     assert report["kb"] == {"version": "v1", "strategy": "semantic"}
@@ -305,3 +307,120 @@ def test_net_comparison_keeps_savings_unknown_when_usage_is_missing():
 )
 def test_expected_evidence_accepts_one_or_multiple_requirements(answer, evidence, matches):
     assert _contains_expected_evidence(answer, evidence) is matches
+
+
+def test_a_failed_case_keeps_the_report_of_the_cases_before_it(tmp_path, monkeypatch):
+    # the real _run_cases, with the proxy app but no Gemini, Redis or KB
+    import dotenv
+
+    os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs one at import
+    import main
+    from comparison_benchmark.setup import FREE_GEMINI_MODEL
+
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)  # not the developer's .env
+    monkeypatch.setattr(benchmark_run, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(benchmark_run, "setup_gemini", lambda: (object(), FREE_GEMINI_MODEL))
+    monkeypatch.setattr(benchmark_run, "setup_kb", lambda: {"strategy": "semantic", "kb_version": "v1"})
+    monkeypatch.setattr(main, "MODEL", FREE_GEMINI_MODEL)
+    monkeypatch.setattr(main, "SEMANTIC_CACHE_ENABLED", True)
+
+    def run_case(case, *args):
+        if case["id"] == CASES[1]["id"]:
+            raise RuntimeError("Proxy request failed with HTTP 429")
+        return {"case_id": case["id"]}
+
+    monkeypatch.setattr(benchmark_run, "run_case", run_case)
+
+    with pytest.raises(RuntimeError, match="HTTP 429"):
+        benchmark_run.run()
+
+    [path] = tmp_path.glob("*/report.json")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["complete"] is False
+    assert report["cases"] == [{"case_id": CASES[0]["id"]}]  # paid for already
+    assert report["failed_case"] == CASES[1]["id"]
+    assert report["error"] == "RuntimeError: Proxy request failed with HTTP 429"
+
+
+class RateLimited(Exception):
+    status_code = 429
+
+
+def test_a_rate_limited_direct_call_is_tried_again_after_a_wait(monkeypatch):
+    waits = []
+    monkeypatch.setattr(benchmark_run.time, "sleep", waits.append)
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if len(calls) < 3:
+            raise RateLimited("slow down")
+        return SimpleNamespace(output_text="answer", usage=None)
+
+    client = SimpleNamespace(interactions=SimpleNamespace(create=create))
+
+    assert benchmark_run._direct_answer(client, "model", "question?", None, ())["text"] == "answer"
+    assert len(calls) == 3
+    assert waits == list(benchmark_run.RETRY_WAITS[:2])
+
+
+def test_a_rate_limited_proxy_request_is_tried_again_after_a_wait(monkeypatch):
+    waits = []
+    monkeypatch.setattr(benchmark_run.time, "sleep", waits.append)
+    answers = iter([
+        SimpleNamespace(status_code=429, json=lambda: {"detail": {"status": "upstream_error"}}),
+        SimpleNamespace(status_code=200, json=lambda: {"text": "answer", "request_id": "r1"}),
+    ])
+    proxy = SimpleNamespace(post=lambda path, json: next(answers))
+    case = {"system": None, "compression_stages": []}
+
+    assert benchmark_run._proxy_request(proxy, case, "question?", "semantic", "use")["text"] == "answer"
+    assert waits == [benchmark_run.RETRY_WAITS[0]]
+
+
+def test_errors_that_arent_temporary_arent_tried_again(monkeypatch):
+    monkeypatch.setattr(benchmark_run.time, "sleep", lambda seconds: pytest.fail("waited"))
+    answers = iter([SimpleNamespace(status_code=422, json=lambda: {"detail": []})])
+    proxy = SimpleNamespace(post=lambda path, json: next(answers))
+    case = {"system": None, "compression_stages": []}
+
+    with pytest.raises(RuntimeError, match="HTTP 422"):
+        benchmark_run._proxy_request(proxy, case, "question?", "semantic", "use")
+
+
+def test_rate_limits_that_dont_end_fail_after_the_last_wait(monkeypatch):
+    waits = []
+    monkeypatch.setattr(benchmark_run.time, "sleep", waits.append)
+
+    def create(**kwargs):
+        raise RateLimited("quota used up for the day")
+
+    client = SimpleNamespace(interactions=SimpleNamespace(create=create))
+
+    with pytest.raises(RateLimited):
+        benchmark_run._direct_answer(client, "model", "question?", None, ())
+    assert waits == list(benchmark_run.RETRY_WAITS)
+
+
+def test_a_blank_proxy_answer_stops_the_case_before_the_cache_requests(monkeypatch):
+    import kb.retrieve
+
+    def retrieve(question, k, strategy):
+        return [{"id": "page#0", "text": "retrieval proof"}]
+
+    monkeypatch.setattr(kb.retrieve, "retrieve", retrieve)
+    monkeypatch.setattr(benchmark_run, "_direct_answer", lambda *args, **kwargs: {"text": "a", "usage": {}})
+    sent = []
+
+    def proxy_request(client, case, question, strategy, cache_mode):
+        sent.append(cache_mode)
+        return {"text": "  ", "request_id": "generated", "cache_status": "refresh", "cache_hit": None}
+
+    monkeypatch.setattr(benchmark_run, "_proxy_request", proxy_request)
+    main = SimpleNamespace(KB_TOP_K=1, DEFAULT_SOFT_OUTPUT_LIMIT=None, retrieve=retrieve)
+    case = {"id": "sample", "question": "q?", "paraphrase": "p?", "expected_evidence": "retrieval proof",
+            "system": "Use context.", "compression_stages": []}
+
+    with pytest.raises(RuntimeError, match="blank"):
+        benchmark_run.run_case(case, object(), "model", "semantic", {"kb_version": "v1"}, object(), main)
+    assert sent == ["refresh"]  # the exact and semantic requests would only fail after it

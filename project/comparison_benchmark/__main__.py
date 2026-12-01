@@ -31,6 +31,10 @@ def main():
     - ``context_mode``: Whether KB passages are fixed or retrieved per question.
     - ``kb``: KB index metadata, with ``version`` as the corpus hash and
       ``strategy`` as the chunking/retrieval strategy.
+    - ``complete``: False if the run stopped early; ``cases`` then has the
+      cases that finished before it.
+    - ``error``: What stopped it (the exception's type and message), else null.
+    - ``failed_case``: The ``case_id`` it stopped at, else null.
     - ``cases``: Results and measured usage for each configured test case.
 
     Per-case fields:

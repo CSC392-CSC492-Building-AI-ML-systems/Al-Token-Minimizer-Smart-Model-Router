@@ -17,6 +17,9 @@ for omitting a literal from the retrieved passage.
 
 Requires a valid GEMINI_API_KEY and Redis Stack running for semantic-cache
 checks. Gemini calls use the free tier when available and consume API quota.
+A rate-limited (429) or 5xx call is tried again after RETRY_WAITS. If a case
+still fails, the cases before it are saved anyway, in a report marked
+``"complete": false``.
 
 """
 
@@ -24,6 +27,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +37,31 @@ from comparison_benchmark.setup import FREE_GEMINI_MODEL, setup_gemini, setup_kb
 
 RESULTS_DIR = Path(__file__).parent / "results"
 CONTEXT_MODES = ("fixed", "per-question")
+# Rate limited or overloaded, by Gemini or the proxy: wait and try again. The
+# free tier's per-minute limits are over within a minute.
+RETRY_HTTP = {429, 500, 502, 503, 504}
+RETRY_WAITS = (10, 30, 60)  # seconds
+
+
+class ProxyError(RuntimeError):
+    def __init__(self, status_code, body):
+        super().__init__(f"Proxy request failed with HTTP {status_code}: {body}")
+        self.status_code = status_code
+
+
+def _retrying(call):
+    """call(), tried again after each of RETRY_WAITS while it fails with RETRY_HTTP."""
+    for wait in RETRY_WAITS:
+        try:
+            return call()
+        except Exception as exc:
+            # the SDK's errors have status_code (interactions) or code (models)
+            status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+            if status not in RETRY_HTTP:
+                raise
+            print(f"HTTP {status}, trying again in {wait}s")
+            time.sleep(wait)
+    return call()
 
 
 def _direct_answer(client, model, question, system, context, system_instruction=None):
@@ -40,11 +69,11 @@ def _direct_answer(client, model, question, system, context, system_instruction=
     from gemini_parse import reply_text
 
     prompt = Prompt(question, system, context)
-    interaction = client.interactions.create(
+    interaction = _retrying(lambda: client.interactions.create(
         model=model,
         input=prompt.render(),
         system_instruction=system if system_instruction is None else system_instruction,
-    )
+    ))
     usage = interaction.get("usage") if isinstance(interaction, dict) else getattr(
         interaction, "usage", None
     )
@@ -116,19 +145,22 @@ def _net_comparison(baseline_usages, proxy_usages):
 
 
 def _proxy_request(client, case, question, strategy, cache_mode):
-    response = client.post(
-        "/ask",
-        json={
-            "prompt": question,
-            "system": case["system"],
-            "kb_strategy": strategy,
-            "stages": case.get("compression_stages", []),
-            "cache": cache_mode,
-        },
-    )
-    if response.status_code != 200:
-        raise RuntimeError(f"Proxy request failed with HTTP {response.status_code}: {response.json()}")
-    return response.json()
+    def post():
+        response = client.post(
+            "/ask",
+            json={
+                "prompt": question,
+                "system": case["system"],
+                "kb_strategy": strategy,
+                "stages": case.get("compression_stages", []),
+                "cache": cache_mode,
+            },
+        )
+        if response.status_code != 200:
+            raise ProxyError(response.status_code, response.json())
+        return response.json()
+
+    return _retrying(post)
 
 
 def _compression_savings(uncompressed_tokens, compressed_tokens):
@@ -283,6 +315,9 @@ def run_case(
         generated = _proxy_request(
             proxy_client, case, case["question"], strategy, "refresh"
         )
+        if not generated["text"].strip():
+            # not cached, so the exact repeat would be generated again and fail as a miss
+            raise RuntimeError(f"The proxy's answer for case {case['id']!r} is blank, so it isn't cached")
         exact = _proxy_request(
             proxy_client, case, case["question"], strategy, "use"
         )
@@ -469,8 +504,16 @@ def run(context_mode="fixed"):
     metadata = setup_kb()
     strategy = metadata["strategy"]
 
+    results = []
     try:
-        results = _run_cases(direct_client, model, strategy, metadata, context_mode)
+        _run_cases(direct_client, model, strategy, metadata, context_mode, results)
+    except BaseException as exc:  # Ctrl+C too
+        if results:  # those calls are paid for
+            failed_case = CASES[len(results)]["id"] if len(results) < len(CASES) else None
+            _save_report(results, model, strategy, metadata, context_mode,
+                         error=f"{type(exc).__name__}: {exc}", failed_case=failed_case)
+        raise
+    else:
         _save_report(results, model, strategy, metadata, context_mode)
         return results
     finally:
@@ -481,13 +524,17 @@ def run(context_mode="fixed"):
                 os.environ[name] = value
 
 
-def _save_report(results, model, strategy, metadata, context_mode="fixed"):
-    """Write chart-friendly JSON to a unique, persistent folder for this run."""
+def _save_report(results, model, strategy, metadata, context_mode="fixed", error=None, failed_case=None):
+    """Write chart-friendly JSON to a unique, persistent folder for this run.
+
+    `error` is set when the run stopped early: `results` are the cases before it
+    (`failed_case`, None if it happened after the last one).
+    """
     run_id = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S_%fZ")
     output_dir = RESULTS_DIR / run_id
     output_dir.mkdir(parents=True, exist_ok=False)
     report = {
-        "report_version": 4,
+        "report_version": 5,
         "run_id": run_id,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "model": model,
@@ -496,6 +543,9 @@ def _save_report(results, model, strategy, metadata, context_mode="fixed"):
             "version": metadata["kb_version"],
             "strategy": strategy,
         },
+        "complete": error is None,
+        "error": error,
+        "failed_case": failed_case,
         "cases": results,
     }
     report_path = output_dir / "report.json"
@@ -503,12 +553,14 @@ def _save_report(results, model, strategy, metadata, context_mode="fixed"):
         json.dumps(report, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
-    print(f"JSON report: {report_path}")
+    print(f"JSON report: {report_path}" if error is None else
+          f"Stopped early, JSON report of the {len(results)} cases that finished: {report_path}")
     return report_path
 
 
-def _run_cases(direct_client, model, strategy, metadata, context_mode="fixed"):
-    """Initialize an isolated proxy runtime and execute all configured cases."""
+def _run_cases(direct_client, model, strategy, metadata, context_mode, results):
+    """Initialize an isolated proxy runtime and execute all configured cases,
+    adding each one's result to `results` as it finishes."""
     with tempfile.TemporaryDirectory(prefix="rag-comparison-") as temp_dir:
         import log_setup
 
@@ -547,7 +599,6 @@ def _run_cases(direct_client, model, strategy, metadata, context_mode="fixed"):
             try:
                 with TestClient(main.app, raise_server_exceptions=False) as proxy_client:
                     run_id = uuid.uuid4().hex
-                    results = []
                     for case in CASES:
                         scoped_case = {
                             **case,
