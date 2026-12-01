@@ -50,7 +50,8 @@ def setup_gemini():
 
     Call before importing ``main``. The app reads ``GEMINI_MODEL`` during
     import, so both direct and proxy calls use the same model. Direct calls
-    time out after GEMINI_TIMEOUT_SECONDS, as the proxy's do.
+    time out after GEMINI_TIMEOUT_SECONDS and aren't tried again by the SDK,
+    as the proxy's aren't.
     """
     import os
     import sys
@@ -76,6 +77,12 @@ def setup_gemini():
     os.environ["GEMINI_MODEL"] = FREE_GEMINI_MODEL
     client = genai.Client(
         api_key=api_key,
-        http_options=genai.types.HttpOptions(timeout=int(timeout_seconds * 1000)),  # the SDK takes ms
+        http_options=genai.types.HttpOptions(
+            timeout=int(timeout_seconds * 1000),  # the SDK takes ms
+            # No retries in the SDK, the same options as main.client's (see main.py for
+            # why they look like this). run.py tries a call again itself, after
+            # RETRY_WAITS, and the SDK's own retries would make each try up to 4 calls.
+            retry_options=genai.types.HttpRetryOptions(attempts=1, http_status_codes=[0]),
+        ),
     )
     return client, FREE_GEMINI_MODEL

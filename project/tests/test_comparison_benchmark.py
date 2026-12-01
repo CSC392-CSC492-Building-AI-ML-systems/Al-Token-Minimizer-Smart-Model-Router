@@ -422,6 +422,35 @@ def test_direct_calls_time_out_after_gemini_timeout_seconds(monkeypatch, setting
     assert timeouts == [dict.fromkeys(("connect", "read", "write", "pool"), seconds)]
 
 
+def test_only_the_benchmark_tries_a_direct_call_again(monkeypatch):
+    # The SDK doesn't try them again itself, as with main.client. It would send a
+    # call that got a 408, 409, 429 or 5xx up to 3 more times, a second or two
+    # apart, so each of the benchmark's tries was up to 4 calls, 16 in all for an
+    # overloaded model
+    import httpx
+
+    from comparison_benchmark import setup
+
+    before_main(monkeypatch)
+    waits = []
+    monkeypatch.setattr(benchmark_run.time, "sleep", waits.append)  # the SDK's waits too
+    sent = []
+
+    def handle_request(transport, request):
+        sent.append(request.url.path)
+        error = {"error": {"code": 503, "message": "The model is overloaded.", "status": "UNAVAILABLE"}}
+        return httpx.Response(503, json=error)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
+    client, model = setup.setup_gemini()
+
+    with pytest.raises(Exception) as raised:
+        benchmark_run._direct_answer(client, model, "question?", None, ())
+    assert raised.value.status_code == 503
+    assert len(sent) == 1 + len(benchmark_run.RETRY_WAITS)
+    assert waits == list(benchmark_run.RETRY_WAITS)
+
+
 @pytest.mark.parametrize("value", ["0", "9", "nan", "inf"])
 def test_direct_calls_refuse_the_timeouts_main_refuses(monkeypatch, value):
     # Gemini refuses a deadline under 10s, and NaN or infinity can't be made milliseconds
