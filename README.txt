@@ -287,9 +287,12 @@ off, disabled, and explicit refresh requests do not count as lookups.
 New /ask rows and application logs do not store raw prompts or answers. Telemetry
 stores a request digest, counts, timings, status, HTTP code, and error type.
 Free-form error messages are omitted because providers can echo request/response
-content in them. Old log/database content is not rewritten. Answers are retained
-only in the opt-in caches, in memory (and Redis's memory for the semantic one) unless
-benchmark --save-replies is explicitly used.
+content in them. Old log/database content is not rewritten. The proxy keeps answers
+only in the opt-in caches, in memory (and Redis's memory for the semantic one).
+The benchmarks are different: benchmark saves replies only with --save-replies, but
+kb.benchmark always saves each question and answer in kb/results/*/results.jsonl,
+and comparison_benchmark always saves the answers in its report.json and prints
+them, so delete those results when the questions or documents are private.
 
 BENCHMARK WORKLOAD AND CACHE EVALUATION (CSC-22)
 
