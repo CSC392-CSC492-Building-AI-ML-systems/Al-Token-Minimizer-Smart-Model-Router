@@ -43,7 +43,10 @@ async def lifespan(app):
     try:
         semantic.warm_up()
     except Exception:
-        logger.exception("Semantic cache not ready (is Redis running? docker compose up -d), requests will skip it")
+        # cache.semantic skips a Redis that didn't connect or answer, and tries it again later
+        logger.exception(
+            "Semantic cache not ready (is Redis running? docker compose up -d), requests skip it until it is"
+        )
     yield
 
 

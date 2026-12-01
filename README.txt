@@ -15,7 +15,9 @@ From the project folder, install dependencies and start the server:
     uv run --frozen fastapi dev
 
 Redis is optional: without it the server still works, just without the
-semantic cache (startup logs "Semantic cache not ready").
+semantic cache (startup logs "Semantic cache not ready"). Requests skip Redis
+for 30 s after it doesn't connect or answer within 1 s, then one tries it
+again, so a Redis started later is used without restarting the server.
 
 Interactive API documentation: http://127.0.0.1:8000/docs
 If a machine's uv configuration redirects PyPI, use UV_NO_CONFIG=1 and

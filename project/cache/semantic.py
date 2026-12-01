@@ -21,7 +21,9 @@ that differs from the stored one only in those (an indented line of code, True
 vs true) is a miss, and `inline code` has to be the same exactly too.
 
 Needs Redis Stack running (docker compose up -d in this folder). REDIS_URL in
-.env points somewhere else; the default is redis://localhost:6379.
+.env points somewhere else; the default is redis://localhost:6379. When Redis
+doesn't connect or answer within REDIS_TIMEOUT_SECONDS, lookups and stores
+skip it for RETRY_SECONDS, then one tries it again.
 In .env: SEMANTIC_CACHE_TTL_SECONDS sets how long entries last from when they're
 stored (default 5 hours; hits don't extend it), SEMANTIC_CACHE_DISTANCE_THRESHOLD
 how close in meaning a question has to be for a hit (default 0.04),
@@ -38,7 +40,9 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
+from contextlib import contextmanager
 
 from compressor.pipeline import Prompt
 
@@ -52,6 +56,11 @@ CACHE_NAME = "semantic_cache"  # Redis index name, and the prefix of every key
 # The more text around a question, the less another question moves its vector:
 # after the same paste, two questions were 0.004 apart at 111 tokens, 0.049 at 74.
 QUESTION_TOKENS = 64
+# Longest wait for Redis to connect or answer. redis-py's default, 5 s, held up
+# every request on a Redis that accepted connections but didn't answer (paused,
+# or its host frozen). A ?socket_timeout= in REDIS_URL sets another.
+REDIS_TIMEOUT_SECONDS = 1
+RETRY_SECONDS = 30  # how long lookups and stores skip a Redis that didn't connect or answer in time
 
 # A ``` code block: from a line that starts with ``` to the line that closes
 # it, or to the end of the text.
@@ -61,10 +70,59 @@ _NUMBERS_AND_OPERATORS = re.compile(r"\d+(?:\.\d+)?|[-+*/%^=<>!&|~]")
 
 _cache = None
 _vectorizer = None  # kept apart from _cache, so a failed Redis connection doesn't reload the model
+_retry_at = 0.0  # time.monotonic() until which lookups and stores skip Redis, 0 while it answers
+_retry_lock = threading.Lock()  # requests run in several threads
 
 
 def _redis_url():
     return os.environ.get("REDIS_URL", "redis://localhost:6379")
+
+
+def _timeouts():
+    return {"socket_timeout": REDIS_TIMEOUT_SECONDS, "socket_connect_timeout": REDIS_TIMEOUT_SECONDS}
+
+
+def _unreachable(exc):
+    """Whether `exc` comes from Redis not connecting or not answering in time.
+    redisvl raises its own errors from redis-py's."""
+    import redis
+
+    while exc is not None:
+        if isinstance(exc, (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError)):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _skip_redis():
+    """Whether lookups and stores skip Redis now: for RETRY_SECONDS after it
+    didn't connect or answer in time. Then one call tries it again, and the
+    others go on skipping it until that one is done."""
+    global _retry_at
+    with _retry_lock:
+        now = time.monotonic()
+        if now < _retry_at:
+            return True
+        if _retry_at:
+            _retry_at = now + RETRY_SECONDS
+        return False
+
+
+@contextmanager
+def _using_redis():
+    """Around each use of Redis, for _skip_redis(): skipping starts if Redis
+    didn't connect or answer in time, and ends on anything else."""
+    global _retry_at
+    retry_at = 0.0
+    try:
+        yield
+    except Exception as exc:
+        if _unreachable(exc):
+            retry_at = time.monotonic() + RETRY_SECONDS
+        raise
+    finally:
+        with _retry_lock:
+            _retry_at = retry_at
 
 
 # The two settings below are read after main.py loads .env: the threshold when
@@ -117,6 +175,7 @@ def _get_cache():
         _cache = SemanticCache(
             name=CACHE_NAME,
             redis_url=_redis_url(),
+            connection_kwargs=_timeouts(),
             distance_threshold=_distance_threshold(),
             ttl=None,  # store() gives each entry its own: redisvl renews this one on every hit
             vectorizer=_get_vectorizer(),
@@ -127,7 +186,8 @@ def _get_cache():
 
 def warm_up() -> None:
     """Load the model and connect to Redis now, so the first request doesn't
-    wait for it. Raises if Redis can't be reached (the model stays loaded).
+    wait for it. Raises if Redis can't be reached (the model stays loaded),
+    and lookups and stores then skip Redis for RETRY_SECONDS before trying again.
     A bad setting raises SystemExit instead: main.py's startup goes on without
     the cache after an Exception, as Redis may come up later, but a bad setting
     stays bad and every lookup and store would fail."""
@@ -137,7 +197,8 @@ def warm_up() -> None:
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     _get_vectorizer().embed("warm up")  # the first embedding is slower than the rest
-    _get_cache()
+    with _using_redis():
+        _get_cache()
 
 
 def _question(prompt: Prompt) -> str:
@@ -187,8 +248,8 @@ def _check(**query):
     cache = _get_cache()
     try:
         return cache.check(**query)
-    except RedisSearchError:
-        if cache.index.exists():
+    except RedisSearchError as exc:
+        if _unreachable(exc) or cache.index.exists():  # (asking a Redis that didn't answer would wait again)
             raise
         cache.index.create()  # also indexes the entries stored since
         return cache.check(**query)
@@ -201,11 +262,14 @@ def lookup(prompt: Prompt, model: str, settings: str = "") -> str | None:
     question = _question(prompt)
     if not question or _too_long(question):  # (no question: nothing but code blocks)
         return None
-    hits = _check(
-        prompt=question,
-        filter_expression=Tag("scope") == _scope(prompt, model, settings),
-        num_results=5,  # variants the model reads the same are all as close, in any order
-    )
+    if _skip_redis():
+        return None
+    with _using_redis():
+        hits = _check(
+            prompt=question,
+            filter_expression=Tag("scope") == _scope(prompt, model, settings),
+            num_results=5,  # variants the model reads the same are all as close, in any order
+        )
     for hit in hits:
         if hit["prompt"] == prompt.text:  # asked before in these very words
             return hit["response"]
@@ -225,13 +289,16 @@ def store(prompt: Prompt, model: str, settings: str, answer: str) -> None:
     question = _question(prompt)
     if not question or _too_long(question):
         return
-    _get_cache().store(
-        prompt=prompt.text,  # as asked, so a lookup can tell it from the same words spaced or cased otherwise
-        vector=_get_vectorizer().embed(question),
-        response=answer,
-        filters={"scope": _scope(prompt, model, settings)},
-        ttl=_ttl_seconds(),
-    )
+    if _skip_redis():
+        return
+    with _using_redis():
+        _get_cache().store(
+            prompt=prompt.text,  # as asked, so a lookup can tell it from the same words spaced or cased otherwise
+            vector=_get_vectorizer().embed(question),
+            response=answer,
+            filters={"scope": _scope(prompt, model, settings)},
+            ttl=_ttl_seconds(),
+        )
 
 
 # ---------------------------------------------------------------- command line
@@ -254,7 +321,7 @@ def list_entries(limit=None):
     Reads Redis directly, so it doesn't load the embedding model."""
     import redis
 
-    client = redis.Redis.from_url(_redis_url(), decode_responses=True)
+    client = redis.Redis.from_url(_redis_url(), decode_responses=True, **_timeouts())
     entries = []
     for key in client.scan_iter(f"{CACHE_NAME}:*"):
         prompt, response, scope, inserted_at = client.hmget(key, "prompt", "response", "scope", "inserted_at")

@@ -7,11 +7,16 @@ Run from the project folder:
 
 import asyncio
 import os
+import socket
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
+import redis
 import redisvl.extensions.cache.llm
-from redisvl.exceptions import RedisSearchError
+from redisvl.exceptions import RedisSearchError, RedisVLError
+from redisvl.utils.vectorize import CustomVectorizer
 
 os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs one at import
 
@@ -47,6 +52,12 @@ def empty_exact_cache(monkeypatch):
 @pytest.fixture(autouse=True)
 def fake_token_counter(monkeypatch):
     monkeypatch.setattr(main.model_package.tokenizer, "count", lambda text: len(text.split()))
+
+
+@pytest.fixture(autouse=True)
+def redis_answered(monkeypatch):
+    """Forget a Redis failure from an earlier test, which would skip Redis in this one."""
+    monkeypatch.setattr(semantic, "_retry_at", 0.0)
 
 
 @pytest.fixture
@@ -392,14 +403,210 @@ def test_a_lookup_makes_the_index_again_after_redis_lost_it(redis_cache):
     assert redis_cache.index.made
 
 
-def test_other_search_errors_still_raise(monkeypatch, redis_cache):
+@pytest.mark.parametrize("retrying", [False, True], ids=["while Redis answers", "on the try after a timeout"])
+def test_other_search_errors_still_raise(monkeypatch, redis_cache, retrying):
+    # Redis answered these, so unlike a timeout they don't make lookups skip
+    # it, also when one comes on the try after a timeout
+    if retrying:
+        monkeypatch.setattr(semantic, "_retry_at", time.monotonic() - 1)  # Redis timed out RETRY_SECONDS ago
+
     def broken(**kwargs):
         raise RedisSearchError("Error while searching: Syntax error")
 
     monkeypatch.setattr(redis_cache, "check", broken)
 
+    for _ in range(2):
+        with pytest.raises(RedisSearchError):
+            real_lookup(Prompt("hello"), "m")
+
+
+# ---------------------------------------------------------------- Redis not answering
+
+
+class SilentRedis:
+    """Accepts connections and never answers, like a paused Redis container or a
+    frozen host. (A closed port fails at once; this makes redis-py wait.)"""
+
+    def __init__(self):
+        self.connections = []
+        self.closed = False
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.server.settimeout(0.05)
+        self.url = f"redis://127.0.0.1:{self.server.getsockname()[1]}"
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while not self.closed:
+            try:
+                self.connections.append(self.server.accept()[0])  # kept open, never answered
+            except TimeoutError:
+                pass
+            except OSError:  # closed by close()
+                return
+
+    def close(self):
+        self.closed = True
+        self.server.close()
+        for connection in self.connections:
+            connection.close()
+
+
+@pytest.fixture
+def real_cache(monkeypatch):
+    """The real cache code, its SemanticCache not made yet, and a tiny embedding model."""
+    monkeypatch.setattr(semantic, "_cache", None)
+    vectorizer = CustomVectorizer(embed=lambda text: [1.0, 0.0])  # SemanticCache takes only redisvl's
+    vectorizer._client = FakeModel()
+    monkeypatch.setattr(semantic, "_vectorizer", vectorizer)
+
+
+@pytest.fixture
+def silent_redis(monkeypatch, real_cache):
+    """REDIS_URL at a SilentRedis, with the real cache code."""
+    server = SilentRedis()
+    monkeypatch.setenv("REDIS_URL", server.url)
+    yield server
+    server.close()
+
+
+@pytest.mark.parametrize(
+    "use_redis", [lambda: real_warm_up(), lambda: semantic.list_entries()], ids=["startup", "command line"]
+)
+def test_startup_and_the_command_line_give_up_soon_on_a_redis_that_does_not_answer(silent_redis, use_redis):
+    # redis-py waits 5 s by default for a connection and for each reply
+    start = time.perf_counter()
+    with pytest.raises(redis.exceptions.TimeoutError):
+        use_redis()
+
+    assert time.perf_counter() - start < 2
+
+
+def test_after_redis_fails_lookups_and_stores_skip_it_then_try_again(monkeypatch, silent_redis):
+    monkeypatch.setattr(semantic, "REDIS_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(semantic, "RETRY_SECONDS", 0.5)
+    prompt = Prompt("How do I reset my password?")
+    with pytest.raises(redis.exceptions.TimeoutError):
+        real_warm_up()
+
+    start = time.perf_counter()
+    assert real_lookup(prompt, "m") is None
+    real_store(prompt, "m", "", "the answer")
+    assert time.perf_counter() - start < 0.1  # each used to wait again, on a new connection
+    assert len(silent_redis.connections) == 1
+
+    time.sleep(0.6)
+    with pytest.raises(redis.exceptions.TimeoutError):
+        real_lookup(prompt, "m")  # one call tries again
+    assert len(silent_redis.connections) == 2
+    real_store(prompt, "m", "", "the answer")
+    assert len(silent_redis.connections) == 2
+
+
+def test_a_redis_that_refuses_connections_is_skipped_too(monkeypatch, real_cache):
+    # As when Redis isn't running, which README says the server works without
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+    monkeypatch.setenv("REDIS_URL", f"redis://127.0.0.1:{port}")  # nothing listens there now
+    prompt = Prompt("How do I reset my password?")
+    with pytest.raises(redis.exceptions.ConnectionError):
+        real_warm_up()
+
+    assert real_lookup(prompt, "m") is None  # each used to connect and fail again
+    real_store(prompt, "m", "", "the answer")
+
+
+def timed_out(message):
+    """What redisvl raises when Redis doesn't answer in time."""
+    error = RedisSearchError(f"Error while searching: {message}")
+    error.__cause__ = redis.exceptions.TimeoutError(message)
+    return error
+
+
+def test_redis_that_stops_answering_is_skipped_after_one_wait(monkeypatch, redis_cache):
+    monkeypatch.setattr(semantic, "RETRY_SECONDS", 0.5)
+    checks, stores, asked_for_index = [], [], []
+    real_check, real_cache_store = redis_cache.check, redis_cache.store
+
+    def hung_check(**query):
+        checks.append(1)
+        raise timed_out("Timeout reading from socket")
+
+    def hung_store(**entry):
+        stores.append(1)
+        error = RedisVLError("Failed to load data: Timeout reading from socket")
+        error.__cause__ = redis.exceptions.TimeoutError("Timeout reading from socket")
+        raise error
+
+    monkeypatch.setattr(redis_cache, "check", hung_check)
+    monkeypatch.setattr(redis_cache, "store", hung_store)
+    monkeypatch.setattr(redis_cache.index, "exists", lambda: asked_for_index.append(1) or True)
+    prompt = Prompt("How do I reset my password?")
+
     with pytest.raises(RedisSearchError):
-        real_lookup(Prompt("hello"), "m")
+        real_lookup(prompt, "m")
+    assert asked_for_index == []  # that would wait for Redis a second time
+    assert real_lookup(prompt, "m") is None
+    real_store(prompt, "m", "", "the answer")
+    assert (checks, stores) == ([1], [])
+
+    time.sleep(0.6)
+    with pytest.raises(RedisVLError):
+        real_store(prompt, "m", "", "the answer")  # one call tries again
+    assert real_lookup(prompt, "m") is None
+    assert (checks, stores) == ([1], [1])
+
+    monkeypatch.setattr(redis_cache, "check", real_check)  # Redis answers again
+    monkeypatch.setattr(redis_cache, "store", real_cache_store)
+    time.sleep(0.6)
+    real_store(prompt, "m", "", "the answer")
+    assert real_lookup(Prompt("how can I reset my password"), "m") == "the answer"
+
+
+def test_one_call_tries_redis_again_while_the_others_skip_it(monkeypatch, redis_cache):
+    # Otherwise every request made while Redis is tried again would wait for it too
+    monkeypatch.setattr(semantic, "_retry_at", time.monotonic() - 1)  # Redis timed out RETRY_SECONDS ago
+    trying, answered = threading.Event(), threading.Event()
+    checks = []
+
+    def slow_check(**query):
+        checks.append(1)
+        if len(checks) == 1:  # the call trying Redis again waits for it
+            trying.set()
+            answered.wait(5)
+        return []
+
+    monkeypatch.setattr(redis_cache, "check", slow_check)
+    prompt = Prompt("How do I reset my password?")
+    retry = threading.Thread(target=real_lookup, args=(prompt, "m"))
+    retry.start()
+    assert trying.wait(5)
+
+    assert real_lookup(prompt, "m") is None  # while that one waits
+    real_store(prompt, "m", "", "the answer")
+    assert (checks, redis_cache.entries) == ([1], [])
+
+    answered.set()
+    retry.join()
+    real_store(prompt, "m", "", "the answer")  # Redis answered that one, so it's used again
+    assert len(redis_cache.entries) == 1
+
+
+def test_ask_skips_the_semantic_cache_once_redis_has_not_answered(monkeypatch, silent_redis, caplog):
+    monkeypatch.setattr(semantic, "REDIS_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(semantic, "lookup", real_lookup)
+    monkeypatch.setattr(semantic, "store", real_store)
+    monkeypatch.setattr(semantic, "warm_up", real_warm_up)
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kw: ok_reply())
+
+    with TestClient(main.app) as client:  # startup logs that requests skip the cache
+        start = time.perf_counter()
+        for n, cache in enumerate(("use", "refresh", "use")):
+            response = client.post("/ask", json={"prompt": f"question {n}", "cache": cache})
+            assert response.status_code == 200
+        assert time.perf_counter() - start < 0.5  # it was 5 s for each lookup and each store
+
+    assert len(silent_redis.connections) == 1
+    assert "requests skip it" in caplog.text
 
 
 # ---------------------------------------------------------------- scope
