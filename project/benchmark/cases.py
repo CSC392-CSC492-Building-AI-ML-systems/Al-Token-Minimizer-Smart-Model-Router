@@ -29,6 +29,7 @@ JSON, bullet count, unit tests) are never overruled.
 import json
 import random
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -483,13 +484,19 @@ def run_unit_tests(code, tests, timeout=10):
     The reply's code is run as is, so this is only isolated as far as a
     subprocess in a temp folder with a timeout goes: fine for our own
     benchmark replies, not for untrusted input.
+
+    It isn't run as __main__, so a reply's `if __name__ == "__main__":` block
+    doesn't run (its own unittest.main() would exit before the tests). Code that
+    still exits first fails: the tests have to print `done` at the end.
     """
+    done = f"unit tests done {secrets.token_hex(8)}"
     with tempfile.TemporaryDirectory(prefix="benchmark-code-") as folder:
         script = Path(folder) / "solution.py"
-        script.write_text(code + "\n\n" + tests, encoding="utf-8")
+        script.write_text(f"{code}\n\n{tests}\n\nprint({done!r})\n", encoding="utf-8")
         try:
             result = subprocess.run(
-                [sys.executable, "-I", str(script)],
+                [sys.executable, "-I", "-c",
+                 "import runpy, sys; runpy.run_path(sys.argv[1], run_name='solution')", str(script)],
                 cwd=folder,
                 capture_output=True,
                 text=True,
@@ -497,8 +504,10 @@ def run_unit_tests(code, tests, timeout=10):
             )
         except subprocess.TimeoutExpired:
             return False, f"timed out after {timeout}s"
-    if result.returncode == 0:
+    if result.returncode == 0 and done in result.stdout.splitlines():
         return True, "unit tests pass"
+    if result.returncode == 0:
+        return False, "the code exited before the unit tests finished"
     last_line = (result.stderr.strip().splitlines() or ["exit code %d" % result.returncode])[-1]
     return False, last_line[:200]
 

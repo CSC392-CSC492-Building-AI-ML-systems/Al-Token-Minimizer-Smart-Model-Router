@@ -121,6 +121,35 @@ def test_code_bug_check_reads_the_code_block():
     assert not case.check("Change the range to len(values) - window + 1.")[0]
 
 
+OWN_TESTS = '''
+import unittest
+
+class TestIt(unittest.TestCase):
+    def test_nothing(self):
+        pass
+
+if __name__ == "__main__":
+    unittest.main()  # exits, so nothing after it would run
+'''
+
+
+@pytest.mark.parametrize("function", cases.BUGGY_FUNCTIONS, ids=lambda f: f["name"])
+def test_a_reply_with_its_own_test_runner_is_still_tested(function):
+    fixed = function["buggy"].replace(*function["fixed_line"])
+
+    assert not cases.run_unit_tests(function["buggy"] + OWN_TESTS, function["tests"])[0]
+    assert cases.run_unit_tests(fixed + OWN_TESTS, function["tests"])[0]
+
+
+@pytest.mark.parametrize("exit_call", ["import sys; sys.exit()", "raise SystemExit(0)", "exit()"])
+def test_code_that_exits_before_the_unit_tests_fails(exit_call):
+    function = cases.BUGGY_FUNCTIONS[0]
+    fixed = function["buggy"].replace(*function["fixed_line"])
+
+    assert cases.run_unit_tests(f"{fixed}\n{exit_call}\n", function["tests"]) == (
+        False, "the code exited before the unit tests finished")
+
+
 def test_verbose_json_check():
     check = cases.TESTS["verbose_json"].check
     assert check('{"answer": "Canberra", "confidence": 0.98}')[0]
