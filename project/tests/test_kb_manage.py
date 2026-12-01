@@ -400,6 +400,38 @@ def test_index_files_that_dont_match_are_rejected(kb_dirs):
         retrieve.load_index("token")
 
 
+def _cut_in_half(path):
+    path.write_bytes(path.read_bytes()[: path.stat().st_size // 2])
+
+
+DAMAGE = {
+    "half-json": lambda folder: _cut_in_half(folder / "index.json"),
+    "half-npy": lambda folder: _cut_in_half(folder / "index.npy"),
+    "empty-npy": lambda folder: (folder / "index.npy").write_bytes(b""),
+    "rows-differ": lambda folder: np.save(folder / "index.npy", np.zeros((5, 64), dtype=np.float32)),
+}
+
+
+@pytest.mark.parametrize("damage", DAMAGE)
+def test_a_damaged_index_is_reported_and_can_be_rebuilt(kb_dirs, client, damage):
+    """A build stopped between its two renames, or a damaged file, leaves an index that
+    can't be used. The status must still say so, as the UI shows Rebuild index with it."""
+    _, _, index = kb_dirs
+    embed.build_index("token", index)
+    DAMAGE[damage](index / "token")
+
+    status, pages = client.get("/kb/status"), client.get("/kb/pages")
+    assert status.status_code == pages.status_code == 200
+    for current in (status.json(), pages.json()["status"]):
+        assert current["index_version"] is None and current["chunks"] == 0 and not current["up_to_date"]
+    assert client.get("/kb/search", params={"q": "anything"}).status_code == 409  # as without an index
+    with pytest.raises(retrieve.DamagedIndexError, match="rebuild it"):
+        retrieve.load_index("token")
+
+    assert client.post("/kb/rebuild").status_code == 202
+    assert client.get("/kb/status").json()["up_to_date"]
+
+
 # ------------------------------------------------------------------ HTTP
 
 

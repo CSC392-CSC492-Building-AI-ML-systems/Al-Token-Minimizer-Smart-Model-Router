@@ -114,7 +114,7 @@ def status():
         meta, _ = retrieve.get_index(DEFAULT_STRATEGY)
         current["index_version"] = meta["kb_version"]
         current["chunks"] = len(meta["chunks"])
-    except FileNotFoundError:
+    except FileNotFoundError:  # a damaged index too (retrieve.DamagedIndexError)
         current["index_version"] = None
         current["chunks"] = 0
     current["up_to_date"] = current["index_version"] == current["kb_version"]

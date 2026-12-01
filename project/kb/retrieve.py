@@ -21,6 +21,13 @@ logger = logging.getLogger(__name__)
 _indexes = {}  # strategy -> (stamp of its index.json, (meta, vectors)), filled by get_index
 
 
+class DamagedIndexError(FileNotFoundError, RuntimeError):
+    """Index files that can't be used: cut short, or index.npy and index.json from
+    different builds. Rebuilding the index fixes it, so it's a FileNotFoundError: code
+    that handles a missing index handles a damaged one the same way. It's also a
+    RuntimeError, which the row check raised before."""
+
+
 def load_index(strategy=DEFAULT_STRATEGY, index_dir=None):
     index_dir = INDEX_DIR if index_dir is None else index_dir
     folder = Path(index_dir) / strategy
@@ -28,10 +35,13 @@ def load_index(strategy=DEFAULT_STRATEGY, index_dir=None):
         raise FileNotFoundError(
             f"no {strategy} index in {index_dir}, build it with: uv run python -m kb.embed --strategy {strategy}"
         )
-    meta = json.loads((folder / "index.json").read_text(encoding="utf-8"))
-    vectors = np.load(folder / "index.npy")
-    if len(vectors) != len(meta["chunks"]):  # read between the two renames of a rebuild
-        raise RuntimeError(f"the {strategy} index files don't match, rebuild it or try again")
+    try:
+        meta = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+        vectors = np.load(folder / "index.npy")
+    except (ValueError, EOFError) as exc:  # e.g. JSONDecodeError, or EOFError for an empty index.npy
+        raise DamagedIndexError(f"the {strategy} index in {index_dir} can't be read ({exc}), rebuild it") from exc
+    if len(vectors) != len(meta["chunks"]):  # a rebuild stopped between its two renames, or read between them
+        raise DamagedIndexError(f"the {strategy} index files don't match, rebuild it or try again")
     return meta, vectors
 
 
