@@ -159,6 +159,22 @@ def _scope(prompt: Prompt, model: str, settings: str = "") -> str:
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
+def _check(**query):
+    """The cache's check(**query). If Redis lost the search index, it is made
+    again first: Redis keeps nothing on disk, so restarting it drops the index,
+    and only making the cache object (once per process) makes it."""
+    from redisvl.exceptions import RedisSearchError
+
+    cache = _get_cache()
+    try:
+        return cache.check(**query)
+    except RedisSearchError:
+        if cache.index.exists():
+            raise
+        cache.index.create()  # also indexes the entries stored since
+        return cache.check(**query)
+
+
 def lookup(prompt: Prompt, model: str, settings: str = "") -> str | None:
     """The answer stored for a prompt that means the same, or None."""
     from redisvl.query.filter import Tag
@@ -166,7 +182,7 @@ def lookup(prompt: Prompt, model: str, settings: str = "") -> str | None:
     question = _question(prompt)
     if not question or _too_long(question):  # (no question: nothing but code blocks)
         return None
-    hits = _get_cache().check(
+    hits = _check(
         prompt=question,
         filter_expression=Tag("scope") == _scope(prompt, model, settings),
         num_results=5,  # variants the model reads the same are all as close, in any order

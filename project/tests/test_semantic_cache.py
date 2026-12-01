@@ -9,6 +9,7 @@ import os
 from types import SimpleNamespace
 
 import pytest
+from redisvl.exceptions import RedisSearchError
 
 os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs one at import
 
@@ -229,14 +230,28 @@ class FakeModel:
         return {"input_ids": ids}
 
 
+class FakeIndex:
+    def __init__(self):
+        self.made = True
+
+    def exists(self):
+        return self.made
+
+    def create(self):
+        self.made = True
+
+
 class FakeRedisCache:
     """Stands in for redisvl's SemanticCache: a check finds the num_results
     newest entries in the scope, as if they all meant the same."""
 
     def __init__(self):
         self.entries = []
+        self.index = FakeIndex()
 
     def check(self, prompt, filter_expression=None, num_results=1, **kwargs):
+        if not self.index.made:
+            raise RedisSearchError("Error while searching: semantic_cache: no such index")
         scope = str(filter_expression)
         return [
             {"prompt": text, "response": response, "vector_distance": "0"}
@@ -360,6 +375,26 @@ def test_the_question_is_stored_as_asked(redis_cache):
     real_store(Prompt("for x in xs:\n    print(x)"), "m", "", "the answer")
 
     assert [text for text, _, _ in redis_cache.entries] == ["for x in xs:\n    print(x)"]
+
+
+def test_a_lookup_makes_the_index_again_after_redis_lost_it(redis_cache):
+    # Restarting Redis empties it, index included, while the server keeps its
+    # cache object. Entries stored since are only hashes until the index is back.
+    redis_cache.index.made = False
+    real_store(Prompt("How do I reset my password?"), "m", "", "the answer")
+
+    assert real_lookup(Prompt("how can I reset my password"), "m") == "the answer"
+    assert redis_cache.index.made
+
+
+def test_other_search_errors_still_raise(monkeypatch, redis_cache):
+    def broken(**kwargs):
+        raise RedisSearchError("Error while searching: Syntax error")
+
+    monkeypatch.setattr(redis_cache, "check", broken)
+
+    with pytest.raises(RedisSearchError):
+        real_lookup(Prompt("hello"), "m")
 
 
 # ---------------------------------------------------------------- scope

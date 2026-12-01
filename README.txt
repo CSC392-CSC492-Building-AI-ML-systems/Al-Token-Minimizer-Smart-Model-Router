@@ -278,7 +278,8 @@ operators (+ - * / % ^ = < > ! & | ~) in the same order.
 
 Redis keeps everything in memory only, nothing is written to disk. Restarting
 the server keeps the cache (Redis runs separately); restarting the Redis
-container or the computer empties it.
+container or the computer empties it, and a running server goes on with the
+empty cache.
 
 REDIS (DOCKER)
 
