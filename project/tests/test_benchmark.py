@@ -277,9 +277,22 @@ def test_all_changes_compare_only_requests_that_succeeded_in_both(monkeypatch, t
 
 def test_limit_argument():
     assert run._limit("none") == "none" and run._limit("default") == "default" and run._limit("256") == 256
-    for bad in ("0", "-3", "lots"):
+    assert run._limit(str(main.MAX_SOFT_OUTPUT_LIMIT)) == main.MAX_SOFT_OUTPUT_LIMIT
+    for bad in ("0", "-3", "lots", str(main.MAX_SOFT_OUTPUT_LIMIT + 1)):
         with pytest.raises(Exception):
             run._limit(bad)
+
+
+def test_a_limit_above_the_proxys_cap_fails_before_making_requests(monkeypatch, tmp_path, capsys):
+    # the proxy answers it with a 422, which would stop the run part way, after paid calls
+    sent = []
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: sent.append(kwargs) or ok_reply("22.22"))
+    with pytest.raises(SystemExit):
+        run.cli(["run", "--tests", "control_short", "orders_json", "--limits", "none", "2000000",
+                 "--repeats", "2", "--no-judge", "--retries", "0"])
+    assert f"from 1 to {main.MAX_SOFT_OUTPUT_LIMIT}," in capsys.readouterr().err
+    assert sent == []
+    assert not (tmp_path / "results").exists()
 
 
 def test_run_retries_rate_limits(monkeypatch, tmp_path):

@@ -54,6 +54,9 @@ BASELINE = "none"  # the baseline must not change if the server default changes
 CACHE_MODES = {"off": "off", "cold": "refresh", "warm": "use"}
 DEFAULT_LIMIT = "default"  # --limits value that leaves soft_output_limit to the server
 NO_LIMIT = "none"  # --limits value that sends soft_output_limit: null
+# main.MAX_SOFT_OUTPUT_LIMIT, the biggest limit the proxy takes. A copy, since main
+# is only imported once the run's own telemetry.db is set (see _isolated_runtime).
+MAX_LIMIT = 1_000_000
 
 # Copied from the request's db row into results.jsonl.
 ROW_COLUMNS = (
@@ -690,8 +693,9 @@ def list_tests():
 def _limit(text):
     if text in (DEFAULT_LIMIT, NO_LIMIT):
         return text
-    if not text.isdigit() or int(text) == 0:
-        raise argparse.ArgumentTypeError(f"expected a positive number, {NO_LIMIT} or {DEFAULT_LIMIT}, got {text!r}")
+    if not text.isdigit() or not 0 < int(text) <= MAX_LIMIT:  # the proxy answers a bigger one with a 422
+        raise argparse.ArgumentTypeError(
+            f"expected a number from 1 to {MAX_LIMIT}, {NO_LIMIT} or {DEFAULT_LIMIT}, got {text!r}")
     return int(text)
 
 
@@ -716,7 +720,7 @@ def cli(argv=None):
                             help="cache phases: off bypasses caching, cold refreshes every request, "
                                  "warm starts empty then reuses exact repeats (default off)")
     run_parser.add_argument("--limits", nargs="+", type=_limit, default=[DEFAULT_LIMIT],
-                            help=f"soft output limits to compare: numbers, {NO_LIMIT} for no limit or "
+                            help=f"soft output limits to compare: numbers up to {MAX_LIMIT}, {NO_LIMIT} for no limit or "
                                  f"{DEFAULT_LIMIT} for the server's (default: {DEFAULT_LIMIT}); "
                                  f"{NO_LIMIT} is the baseline if listed")
     run_parser.add_argument("--save-replies", action="store_true",
