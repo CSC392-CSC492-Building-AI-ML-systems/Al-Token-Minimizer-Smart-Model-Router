@@ -492,7 +492,8 @@ def run_unit_tests(code, tests, timeout=10):
     done = f"unit tests done {secrets.token_hex(8)}"
     with tempfile.TemporaryDirectory(prefix="benchmark-code-") as folder:
         script = Path(folder) / "solution.py"
-        script.write_text(f"{code}\n\n{tests}\n\nprint({done!r})\n", encoding="utf-8")
+        # print() first, so `done` gets a line of its own when the code's output stops part way through one
+        script.write_text(f"{code}\n\n{tests}\n\nprint()\nprint({done!r})\n", encoding="utf-8")
         try:
             result = subprocess.run(
                 [sys.executable, "-I", "-c",

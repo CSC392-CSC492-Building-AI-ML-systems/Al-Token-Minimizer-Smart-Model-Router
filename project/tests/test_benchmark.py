@@ -150,6 +150,14 @@ def test_code_that_exits_before_the_unit_tests_fails(exit_call):
         False, "the code exited before the unit tests finished")
 
 
+@pytest.mark.parametrize("demo", ['print("demo", end="")', 'import sys; sys.stdout.write("demo")'])
+def test_code_whose_output_stops_part_way_through_a_line_still_passes(demo):
+    function = cases.BUGGY_FUNCTIONS[0]
+    fixed = function["buggy"].replace(*function["fixed_line"])
+
+    assert cases.run_unit_tests(f"{fixed}\n{demo}\n", function["tests"]) == (True, "unit tests pass")
+
+
 def test_verbose_json_check():
     check = cases.TESTS["verbose_json"].check
     assert check('{"answer": "Canberra", "confidence": 0.98}')[0]
