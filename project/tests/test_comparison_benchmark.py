@@ -73,7 +73,8 @@ def test_long_app_cases_put_the_question_before_compactable_code():
     assert len(long_cases) == 3
     for case in long_cases:
         for prompt in (case["question"], case["paraphrase"]):
-            # retrieval and the semantic cache only read the start of the prompt
+            # KB retrieval embeds the whole prompt and the model reads only its first
+            # 512 tokens (the semantic cache leaves code blocks out of what it embeds)
             assert prompt.index("?") < prompt.index("```python")
             assert LONG_APP in prompt
             assert len(compress_code_blocks(prompt)) < len(prompt)

@@ -5,8 +5,10 @@ semantic-cache checks for another question and its paraphrase.
 
 The long-app cases paste a whole FastAPI app (LONG_APP, about 170 lines) after
 the question, the way people ask about their own code, so code compression has
-real code to work on. The question goes first: KB retrieval and the semantic
-cache embed the prompt, and the embedding model only reads its first 512 tokens.
+real code to work on. The question goes first: KB retrieval embeds the whole
+prompt, and the embedding model reads only its first 512 tokens (LONG_APP alone
+is about 1600). The semantic cache leaves code blocks out of what it embeds, so
+for it the order doesn't matter.
 """
 
 LONG_APP = '''"""Orders service for the campus store.
