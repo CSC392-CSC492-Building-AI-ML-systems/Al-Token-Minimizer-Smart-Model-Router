@@ -113,6 +113,33 @@ def test_a_miss_asks_gemini_and_stores_the_answer(monkeypatch, client, stored):
     assert row["cache_hit"] is None
 
 
+def test_the_reply_does_not_wait_for_the_semantic_cache_store(monkeypatch):
+    # A store embeds the question and writes to Redis, up to 1 s on a slow Redis
+    events = []
+
+    async def app(scope, receive, send):
+        async def send_and_note(message):
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                events.append("reply sent")
+            await send(message)
+
+        await main.app(scope, receive, send_and_note)
+
+    monkeypatch.setattr(
+        semantic, "store", lambda prompt, model, settings, answer: events.append(("stored", answer, db.fetch_requests()))
+    )
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kw: ok_reply())
+
+    response = TestClient(app).post("/ask", json={"prompt": "hello", "cache": "use"})
+
+    assert response.json()["text"] == "from gemini"
+    assert events[0] == "reply sent"
+    [(_, answer, [row])] = events[1:]  # the request's row was saved before the store
+    assert answer == "from gemini"
+    assert row["request_id"] == response.json()["request_id"]
+    assert row["cache_status"] == "miss"
+
+
 def test_an_exact_hit_skips_the_semantic_cache(monkeypatch, client, stored):
     monkeypatch.setattr(main.client.interactions, "create", lambda **kw: ok_reply())
     client.post("/ask", json={"prompt": "hello", "cache": "use"})  # fills the exact cache

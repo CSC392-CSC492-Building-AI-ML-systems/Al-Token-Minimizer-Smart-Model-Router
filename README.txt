@@ -247,6 +247,10 @@ question that differs from a stored one only in those (indentation in code,
 True vs true) is a miss, and `inline code` has to be the same exactly too.
 cache="refresh" skips the lookup and stores the new answer, cache="off" skips
 both. Hits have cache_status hit and cache_hit "semantic" (exact hits: "exact").
+The answer is stored after the reply is sent, so until that's done (usually
+milliseconds, longer on a slow Redis) a question that means the same misses the
+semantic cache, or gets the stored answer a cache="refresh" is replacing,
+unless the exact cache, filled before the reply, has it.
 
 Settings in .env:
 

@@ -301,7 +301,7 @@ def _request_error(record):
 
 
 @app.post("/ask")
-def ask_post(body: AskRequest):
+def ask_post(body: AskRequest, background: BackgroundTasks):
     """Like GET /ask, but takes a system prompt, compression stages or a preset, and
     knowledge-base chunks, and returns the request_id of the row saved for it (also
     on failure, in `detail`). `over_limit` says whether the reply went over soft_output_limit."""
@@ -309,7 +309,7 @@ def ask_post(body: AskRequest):
     try:
         text = _answer(
             record, pipeline.Prompt(body.prompt, body.system), body.selected_stages(), body.cache,
-            body.soft_output_limit, body.selected_kb_strategy(),
+            body.soft_output_limit, body.selected_kb_strategy(), background=background,
         )
     except Exception:
         raise _request_error(record) from None
@@ -334,6 +334,7 @@ def _answer(
     cache="off",
     soft_output_limit: int | None = DEFAULT_SOFT_OUTPUT_LIMIT,
     kb_strategy: str | None = None,
+    background: BackgroundTasks | None = None,
 ) -> str:
     """Add knowledge-base chunks, compress the prompt, send it to Gemini and return the reply text.
 
@@ -341,6 +342,8 @@ def _answer(
     no limit), see _call_gemini. `kb_strategy` picks the chunks put before the
     prompt (None for none). Fills `record` along the way and saves it at the
     end, also when something raises (the error is re-raised after that).
+    The answer is stored in the semantic cache by `background`, after the
+    reply is sent, or before returning when there is none.
     """
     start = time.perf_counter()
     record.compression = pipeline.label(stages)
@@ -426,7 +429,10 @@ def _answer(
                 output_tokens=record.output_tokens,
             ))
             if SEMANTIC_CACHE_ENABLED:
-                _cache_store(original_prompt, cache_settings, text)
+                if background is None:
+                    _cache_store(original_prompt, cache_settings, text)
+                else:  # embedding the question and writing to Redis shouldn't hold up the reply
+                    background.add_task(_cache_store, original_prompt, cache_settings, text)
         return text
     except Exception as exc:
         fill_from_error(record, exc)  # sets status + error fields, then the error still goes out
