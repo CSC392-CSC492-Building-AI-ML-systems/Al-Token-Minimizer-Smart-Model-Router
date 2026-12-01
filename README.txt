@@ -373,3 +373,5 @@ UI
 Requires streamlit. Includes options to enable and disable functions for privacy and speed. 
 It opens at http://127.0.0.1:8501 and, like the API, accepts connections from this
 computer only (server.address in .streamlit/config.toml).
+Images in answers, cached answers and KB search hits are shown as text, not loaded, so
+text from the model or a KB page can't make your browser send data to another site.
