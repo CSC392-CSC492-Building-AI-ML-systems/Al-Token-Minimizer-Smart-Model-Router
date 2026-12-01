@@ -200,6 +200,39 @@ def test_number_check_does_not_accept_a_correct_intermediate_value():
     check = cases.TESTS["control_short"].check
     assert check("72°F is 22.2°C")[0]
     assert not check("22.2 is incorrect; my final answer is 99 degrees.")[0]
+    # also when the value in the working is written as the question asks
+    assert not check("22.2°C is incorrect; my final answer is 99 degrees.")[0]
+    assert not check("22.2°C? No: 40°C, from 72 - 32.")[0]
+    assert not cases.TESTS["cents_comment"].check("$150.35? No: the price is $15,035 (15035 cents).")[0]
+
+
+@pytest.mark.parametrize("name, reply", [
+    # the answer, then the price in cents it came from, the factor or a line number
+    ("cents_comment", 'The price of the "bottle" item is **$150.35**.\n\n(The catalog stores it as `15035` cents.)'),
+    ("cents_comment", "**$150.35** (15,035 cents / 100)"),
+    ("cents_comment", "It's 150.35 dollars: the comment on line 3 says the prices are in cents."),
+    # the answer, then the °F it came from, the formula or another unit
+    ("control_short", "**22.2°C** (72°F)"),
+    ("control_short", "72°F is about **22.2 degrees Celsius** (C = (F - 32) x 5/9)."),
+    ("control_short", "72°F = 22.22°C, which is 295.37 K."),
+    # with the units written other ways, in any case
+    ("cents_comment", "$ 150.35 (15035 cents)"),
+    ("cents_comment", "150.35 Dollars (15035 cents)"),
+    ("control_short", "**22.2°C** (72° F)"),
+    ("control_short", "**22.2 degrees Celsius** (from 72 degrees Fahrenheit)"),
+    ("control_short", "22.2 degrees celsius (72 degrees fahrenheit)"),
+    ("control_short", "22.2 Celsius, from 72 Fahrenheit"),
+    ("control_short", "22.2 C (72 F)"),
+    ("control_short", "22.2℃ (72℉)"),
+])
+def test_number_check_grades_the_answer_written_as_the_question_asks(name, reply):
+    assert cases.TESTS[name].check(reply)[0]
+
+
+def test_number_check_still_passes_a_reply_that_ends_with_its_answer():
+    # even without the unit, and after another number that has it
+    assert cases.TESTS["cents_comment"].check("Not $15,035: the prices are in cents, so 150.35.")[0]
+    assert cases.TESTS["control_short"].check("Water freezes at 0°C, and 72°F works out to 22.2.")[0]
 
 
 # ---------------------------------------------------------------- runner
@@ -242,6 +275,25 @@ def test_run_grades_and_reports(monkeypatch, tmp_path):
     assert stats["ALL/none"]["pass_rate"] == 1
     assert stats["ALL/none"]["input_tokens"] == 12
     assert "| control_short | none |" in (out / "report.md").read_text(encoding="utf-8")
+
+
+def test_explaining_an_answer_costs_no_quality_points(monkeypatch, tmp_path):
+    # light asks for a concise reply; without it, the same answers come explained
+    from compressor import pipeline
+
+    def fake_create(model, input, system_instruction=None):
+        concise = pipeline.CONCISE_INSTRUCTION in (system_instruction or "")
+        if "bottle" in input:
+            return ok_reply("$150.35" if concise else
+                            'The price of the "bottle" item is **$150.35**.\n\n(The catalog stores it as `15035` cents.)')
+        return ok_reply("22.2°C" if concise else "72°F is about **22.2°C** (C = (F - 32) x 5/9).")
+
+    monkeypatch.setattr(main.client.interactions, "create", fake_create)
+    out = run.run(run_args(tmp_path, tests=["cents_comment", "control_short"], pipelines=["none", "light"], repeats=1))
+
+    assert all(row["passed"] for row in _rows(out, "graded.jsonl"))
+    change = json.loads((out / "report.json").read_text(encoding="utf-8"))["change_vs_baseline"]
+    assert change["ALL/light"]["pass_rate_points"] == 0
 
 
 def test_run_compares_limits_against_no_limit(monkeypatch, tmp_path):

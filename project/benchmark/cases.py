@@ -64,10 +64,20 @@ class Case:
 _NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
 
 
-def numbers_in(text):
-    """Every number in the text, with thousands separators removed."""
+def numbers_in(text, unit=None):
+    """Every number in the text, with thousands separators removed.
+
+    With `unit`, a regex with {n} where the number goes (like _DOLLARS), only the
+    numbers written that way. Its case is ignored.
+    """
+    if unit is None:
+        matches = _NUMBER.findall(text)
+    else:
+        # {n} starts where a number does, not part way through one
+        pattern = unit.replace("{n}", rf"(?<![\d.])({_NUMBER.pattern})")
+        matches = [next(filter(None, m.groups())) for m in re.finditer(pattern, text, re.IGNORECASE)]
     found = []
-    for match in _NUMBER.findall(text):
+    for match in matches:
         try:
             found.append(float(match.replace(",", "")))
         except ValueError:
@@ -75,13 +85,21 @@ def numbers_in(text):
     return found
 
 
-def _check_number(expected, tolerance):
+def _check_number(expected, tolerance, unit=None):
+    """A check that passes a reply whose answer is `expected`, give or take `tolerance`.
+    `unit` is how the question asks for the answer to be written, as numbers_in takes it."""
     def check(reply):
         found = numbers_in(reply)
         # Treat the final number as the answer. An expected value mentioned in
         # working followed by a contradictory result must not pass by accident.
-        # Judgeable cases can still accept alternative explanatory formatting.
-        if found and abs(found[-1] - expected) <= tolerance:
+        # But a reply can go on after its answer, e.g. to give the price in
+        # cents from the prompt, so the last number written with the unit is
+        # taken as an answer too. A contradictory result written with it still
+        # fails.
+        answers = found[-1:]
+        if unit:
+            answers += numbers_in(reply, unit)[-1:]
+        if any(abs(answer - expected) <= tolerance for answer in answers):
             return True, f"found {expected:g}"
         return False, f"expected {expected:g}, reply has {found[:8]}"
 
@@ -869,6 +887,11 @@ def verbose_bullets():
 
 # ---------------------------------------------------------------- controls
 
+# How the two questions below ask for their answer, for _check_number. Degrees
+# count as Celsius unless they're Fahrenheit, so "99 degrees" is an answer too.
+_CELSIUS = r"{n}\s*(?:℃|C\b|Celsius|(?:°|degrees?\b)(?!\s*(?:F\b|Fahrenheit)))"
+_DOLLARS = r"\$\s*{n}|{n}\s*dollars?\b"
+
 _TEMPERATURE_F = 72
 
 
@@ -883,7 +906,7 @@ def control_short():
         system=None,
         question=question,
         expected=f"{celsius:g}°C",
-        check=_check_number(celsius, tolerance=0.25),  # 22°C for 22.22 is fine
+        check=_check_number(celsius, tolerance=0.25, unit=_CELSIUS),  # 22°C for 22.22 is fine
         judge=True,
     )
 
@@ -924,7 +947,7 @@ def label_of(item_key):
         system=None,
         question=question,
         expected=f"${expected:.2f}",
-        check=_check_number(expected, tolerance=0.005),
+        check=_check_number(expected, tolerance=0.005, unit=_DOLLARS),
         judge=True,
     )
 
