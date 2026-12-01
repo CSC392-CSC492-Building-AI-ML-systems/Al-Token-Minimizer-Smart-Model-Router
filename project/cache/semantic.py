@@ -10,16 +10,18 @@ same model, system prompt, knowledge-base chunks and `settings` (a string for
 anything else that changes the answer, like the compression stages and the
 output limit), so a changed document or system prompt never returns an old
 answer. Pass the prompt from before compression. Code in ``` blocks is left
-out of the embedding and has to be the same exactly, like the chunks. A
-question over QUESTION_TOKENS without its code blocks is neither stored nor
-looked up: pasted text that long outweighs the question in the embedding, so
-another question about the same text would match it.
+out of the embedding and has to be the same exactly, like the chunks, as do
+the numbers and operators in the rest (the model puts 17 + 25 closer to
+17 * 25 than most rewordings are). A question over QUESTION_TOKENS without
+its code blocks is neither stored nor looked up: pasted text that long
+outweighs the question in the embedding, so another question about the same
+text would match it.
 
 Needs Redis Stack running (docker compose up -d in this folder). REDIS_URL in
 .env points somewhere else; the default is redis://localhost:6379.
 In .env: SEMANTIC_CACHE_TTL_SECONDS sets how long entries last (default 5
 hours), SEMANTIC_CACHE_DISTANCE_THRESHOLD how close in meaning a question has
-to be for a hit (default 0.1), SEMANTIC_CACHE_ENABLED=false turns it off.
+to be for a hit (default 0.04), SEMANTIC_CACHE_ENABLED=false turns it off.
 
 To see what's in the cache, from the project folder:
     uv run python -m cache.semantic list              # newest entries first
@@ -37,7 +39,9 @@ import time
 from compressor.pipeline import Prompt
 
 EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
-DEFAULT_DISTANCE_THRESHOLD = 0.1  # cosine distance, about similarity 0.9 and up; tune with the benchmark
+# Cosine distance, about similarity 0.96 and up: the highest in cache.evaluate's
+# sweep that returns no look-alike question's answer. Retune with it.
+DEFAULT_DISTANCE_THRESHOLD = 0.04
 DEFAULT_TTL_SECONDS = 5 * 60 * 60  # entries expire after 5 hours, unless .env says otherwise
 CACHE_NAME = "semantic_cache"  # Redis index name, and the prefix of every key
 # Longest question cached, in the model's tokens with its start and end marks.
@@ -48,6 +52,7 @@ QUESTION_TOKENS = 64
 # A ``` code block: from a line that starts with ``` to the line that closes
 # it, or to the end of the text.
 _CODE_BLOCK = re.compile(r"^[ \t]*(`{3,})[^`\n]*$.*?(?:^[ \t]*\1`*[ \t\r]*$|\Z)", re.MULTILINE | re.DOTALL)
+_NUMBERS_AND_OPERATORS = re.compile(r"\d+(?:\.\d+)?|[-+*/%^=<>!&|~]")
 
 _cache = None
 _vectorizer = None  # kept apart from _cache, so a failed Redis connection doesn't reload the model
@@ -118,8 +123,11 @@ def _question(prompt: Prompt) -> str:
 
 
 def _exact(text):
-    """The parts of `text` a hit needs letter for letter: its code blocks."""
-    return [match.group() for match in _CODE_BLOCK.finditer(text)]
+    """The parts of `text` a hit needs letter for letter: its code blocks, and
+    the numbers and operators in the rest, as the model barely tells them
+    apart ("What does print(2+3) output?" and print(2*3) are 0.021 apart)."""
+    blocks = [match.group() for match in _CODE_BLOCK.finditer(text)]
+    return [blocks, _NUMBERS_AND_OPERATORS.findall(_CODE_BLOCK.sub(" ", text))]
 
 
 def _tokens(text):
@@ -223,7 +231,7 @@ def _cli_list(args):
         )
     print(
         f"\n{len(entries)} entr{'y' if len(entries) == 1 else 'ies'} shown. "
-        "Same scope = same model, settings, system prompt, chunks and code blocks."
+        "Same scope = same model, settings, system prompt, chunks, code blocks, numbers and operators."
     )
 
 

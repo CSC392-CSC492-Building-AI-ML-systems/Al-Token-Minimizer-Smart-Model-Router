@@ -40,18 +40,26 @@ def test_distances_normalize_whitespace_like_the_cache():
     assert seen == ["How do I reset it?", "reset"]
 
 
+def test_questions_with_other_numbers_or_operators_never_hit_like_in_the_cache():
+    def embed_many(texts):
+        return [[1.0, 0.0] for _ in texts]  # all the same meaning
+
+    cases = [("What is 17 + 25?", "What is 17 * 25?"), ("What is 17 + 25?", "What's 17 + 25?")]
+    assert evaluate.distances(embed_many, cases) == [math.inf, 0]
+
+
 def test_evaluate_lists_misses_and_wrong_hits(monkeypatch):
-    monkeypatch.setattr(evaluate, "SHOULD_HIT", [("a", "a2"), ("b", "b2")])
-    monkeypatch.setattr(evaluate, "SHOULD_NOT_HIT", [("c", "c2"), ("d", "d2")])
-    # a2 is close to a, b2 far from b, c2 close to c (a wrong hit), d2 far from d
-    angle = {"a": 0, "a2": 0.1, "b": 0, "b2": 1.2, "c": 0, "c2": 0.2, "d": 0, "d2": 1.5}
+    monkeypatch.setattr(evaluate, "SHOULD_HIT", [("a", "aa"), ("b", "bb")])
+    monkeypatch.setattr(evaluate, "SHOULD_NOT_HIT", [("c", "cc"), ("d", "dd")])
+    # aa is close to a, bb far from b, cc close to c (a wrong hit), dd far from d
+    angle = {"a": 0, "aa": 0.1, "b": 0, "bb": 1.2, "c": 0, "cc": 0.2, "d": 0, "dd": 1.5}
 
     def embed_many(texts):
         return [[math.cos(angle[t]), math.sin(angle[t])] for t in texts]
 
     result = evaluate.evaluate(embed_many, threshold=0.05, sweep=(0.01, 1.0))
     assert result["hit_rate"] == 0.5 and result["false_hit_rate"] == 0.5
-    assert [c["new"] for c in result["missed"]] == ["b2"]
-    assert [c["new"] for c in result["wrong_hits"]] == ["c2"]
+    assert [c["new"] for c in result["missed"]] == ["bb"]
+    assert [c["new"] for c in result["wrong_hits"]] == ["cc"]
     assert [row["hits"] for row in result["sweep"]] == [1, 2]
     assert [row["false_hits"] for row in result["sweep"]] == [0, 2]

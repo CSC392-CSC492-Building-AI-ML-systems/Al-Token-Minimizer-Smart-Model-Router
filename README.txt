@@ -250,7 +250,7 @@ Settings in .env:
     EXACT_CACHE_ENABLED=false               turns off only the exact cache
     SEMANTIC_CACHE_ENABLED=false            turns off only the semantic cache
     SEMANTIC_CACHE_TTL_SECONDS=18000        how long entries last (default 5 hours)
-    SEMANTIC_CACHE_DISTANCE_THRESHOLD=0.1   how close in meaning for a hit: 0 is the
+    SEMANTIC_CACHE_DISTANCE_THRESHOLD=0.04  how close in meaning for a hit: 0 is the
                                             same meaning only, higher is looser
 
 Redis has to be running, see REDIS (DOCKER) below. To see what's in the cache:
@@ -266,6 +266,13 @@ It needs the embedding model but not Redis or Gemini:
 
     uv run python -m cache.evaluate            (at the configured threshold)
     uv run python -m cache.evaluate --sweep    (a range of thresholds)
+
+The default, 0.04, is the highest threshold in the sweep with no wrong hits,
+and it finds 6 of the 20 rewordings (0.1 found 13, but answered 8 of the 20
+look-alikes wrongly). Questions that differ only in a number or an operator can
+be closer than that ("What is 17 + 25? Reply with only the number." and the
+same with 17 * 25 are 0.009 apart), so a hit also needs the same numbers and
+operators (+ - * / % ^ = < > ! & | ~) in the same order.
 
 Redis keeps everything in memory only, nothing is written to disk. Restarting
 the server keeps the cache (Redis runs separately); restarting the Redis

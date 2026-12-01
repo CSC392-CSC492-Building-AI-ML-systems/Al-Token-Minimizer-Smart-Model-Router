@@ -262,6 +262,18 @@ def test_a_stored_answer_is_found(redis_cache):
     assert real_lookup(Prompt("How do I reset my password?"), "other model") is None
 
 
+@pytest.mark.parametrize(
+    "then",
+    ["What is 17 * 25? Reply with only the number.", "What is 17 + 26? Reply with only the number."],
+)
+def test_a_question_with_other_numbers_or_operators_is_a_miss(redis_cache, then):
+    # bge-small puts 17 + 25 and 17 * 25 0.009 apart, closer than most rewordings
+    real_store(Prompt("What is 17 + 25? Reply with only the number."), "m", "", "42")
+
+    assert real_lookup(Prompt(then), "m") is None
+    assert real_lookup(Prompt("What's 17 + 25? Reply with just the number."), "m") == "42"
+
+
 def test_a_question_over_question_tokens_is_not_cached(redis_cache):
     # Well under the 512 tokens bge-small reads, but a paste this long outweighs
     # the question: different questions after the same 150 words were 0.002 apart
@@ -370,9 +382,12 @@ def test_distance_threshold_comes_from_env(monkeypatch):
     assert semantic._distance_threshold() == 0.25
 
 
-def test_distance_threshold_defaults_to_0_1(monkeypatch):
+def test_distance_threshold_defaults_to_0_04(monkeypatch):
+    # cache.evaluate's closest look-alike pair is 0.044 apart with bge-small
+    # ("Convert 72°F to Celsius." and "Convert 72°C to Fahrenheit."): 0.1 gave
+    # 8 wrong hits out of 20, README's optional vs required example among them
     monkeypatch.delenv("SEMANTIC_CACHE_DISTANCE_THRESHOLD", raising=False)
-    assert semantic._distance_threshold() == 0.1
+    assert semantic._distance_threshold() == 0.04
 
 
 @pytest.mark.parametrize("value", ["-0.1", "2.5"])

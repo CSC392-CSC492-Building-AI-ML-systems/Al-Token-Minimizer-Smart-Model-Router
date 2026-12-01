@@ -10,7 +10,9 @@ reusing the cached answer for the new question would be correct:
 
 Questions are embedded with the cache's own model and compared by cosine
 distance, as Redis does, so this needs the embedding model but not Redis or
-Gemini. A case is a hit when the distance is at or under the threshold.
+Gemini. A case is a hit when the distance is at or under the threshold. Like
+the cache, two questions with different numbers or operators never hit: their
+distance shows as inf.
 
     hit rate        share of "should hit" cases that hit (higher saves more)
     false hit rate  share of "should not hit" cases that hit (each one returns
@@ -25,6 +27,7 @@ Run from the project folder:
 
 import argparse
 import json
+import math
 
 # (cached question, new question). Same answer, other words.
 SHOULD_HIT = [
@@ -89,13 +92,18 @@ def cosine_distance(a, b):
 
 def distances(embed_many, cases):
     """The distance between the two questions of every case, in order.
-    Questions are normalized the way the cache does before embedding."""
-    from cache.semantic import _question
+    Questions are normalized the way the cache does before embedding, and two
+    that differ where the cache needs the same text (numbers and operators,
+    code) are inf apart."""
+    from cache.semantic import _exact, _question
     from compressor.pipeline import Prompt
 
     texts = [_question(Prompt(text)) for pair in cases for text in pair]
     vectors = embed_many(texts)
-    return [cosine_distance(vectors[2 * i], vectors[2 * i + 1]) for i in range(len(cases))]
+    return [
+        cosine_distance(vectors[2 * i], vectors[2 * i + 1]) if _exact(a) == _exact(b) else math.inf
+        for i, (a, b) in enumerate(cases)
+    ]
 
 
 def score(hit_distances, miss_distances, threshold):
