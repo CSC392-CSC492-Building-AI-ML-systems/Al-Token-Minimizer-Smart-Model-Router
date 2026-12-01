@@ -34,6 +34,7 @@ LOG_FILE_NAME = "app.log"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 DAYS_TO_KEEP = 14
+_DAY = 24 * 60 * 60
 
 # marks the handlers we added so calling setup_logging() again doesn't duplicate them
 _HANDLER_TAG = "_token_minimizer_handler"
@@ -42,18 +43,44 @@ _app_logger = logging.getLogger("app")
 
 
 class _SharedLogFile(TimedRotatingFileHandler):
-    """TimedRotatingFileHandler for a file that other processes write to as well.
+    """TimedRotatingFileHandler (when="midnight") for a file that other processes
+    write to as well.
 
     Every process that imports main has one of these on app.log. The first one
     past midnight renames the file. TimedRotatingFileHandler in the others then
     finds app.log.<date> already there and does nothing (Python 3.10 deletes it),
     so they'd write into the old file until it's deleted, and never rotate again.
+
+    Midnight, and the date in the renamed file's name, are worked out by the
+    calendar, the same way on every Python version. TimedRotatingFileHandler
+    works both out as if every day had 24 hours, moved by an hour if the clocks
+    change in between. If nothing was logged on Sunday before the clocks went
+    back, Saturday's file got Friday's name, which was taken, so app.log wasn't
+    rotated again (Python 3.10 deleted Friday's file). Python 3.10 moves
+    midnight only in doRollover, so a process starting or moving to the new
+    app.log that night rotated an hour early or late.
     """
+
+    def computeRollover(self, currentTime):
+        if self.utc:
+            return (int(currentTime) // _DAY + 1) * _DAY
+        # the first second of a later day than currentTime's: midnight, or the time the
+        # clocks jump to if they skip it (time.mktime of the next day's 0:00 can be off,
+        # or fail, on a night the clocks change at midnight)
+        today = time.localtime(currentTime)[:3]
+        before, after = int(currentTime), int(currentTime) + 2 * _DAY
+        while after - before > 1:
+            middle = (before + after) // 2
+            if time.localtime(middle)[:3] > today:
+                after = middle
+            else:
+                before = middle
+        return after
 
     def doRollover(self):
         with _rollover_lock(os.path.dirname(self.baseFilename)):
             if self.stream is not None and _same_file(self.stream, self.baseFilename):
-                super().doRollover()
+                self._rename_for_the_day()
                 return
             # app.log isn't the file this process has open, so another one has rotated
             # it: carry on in the new app.log, and rotate that if a process starting
@@ -64,7 +91,27 @@ class _SharedLogFile(TimedRotatingFileHandler):
             self.stream = self._open()
             self.rolloverAt = self.computeRollover(int(os.stat(self.baseFilename).st_mtime))
             if int(time.time()) >= self.rolloverAt:
-                super().doRollover()
+                self._rename_for_the_day()
+
+    def _rename_for_the_day(self):
+        """Rename app.log to app.log.<the day before rolloverAt>, delete the oldest
+        such files past backupCount, and start a new app.log."""
+        now = int(time.time())
+        last_second = self.rolloverAt - 1
+        day = time.gmtime(last_second) if self.utc else time.localtime(last_second)
+        name = self.rotation_filename(self.baseFilename + "." + time.strftime(self.suffix, day))
+        # a file with that name already there (from before the clock was set back, say)
+        # is never replaced: app.log carries on, and is renamed at the next midnight
+        if not os.path.exists(name):
+            if self.stream is not None:
+                self.stream.close()
+                self.stream = None
+            self.rotate(self.baseFilename, name)
+            if self.backupCount > 0:
+                for old in self.getFilesToDelete():
+                    os.remove(old)
+            self.stream = self._open()
+        self.rolloverAt = self.computeRollover(now)
 
 
 def _same_file(stream, path):
