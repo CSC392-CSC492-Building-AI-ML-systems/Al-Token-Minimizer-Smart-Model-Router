@@ -44,13 +44,13 @@ def test_answer_check_ignores_case():
 def test_summary_averages_only_successful_requests():
     row = {"input_tokens": 100, "output_tokens": 10, "thought_tokens": 5, "total_tokens": 115, "latency_ms": 1.0}
     results = [
-        {**row, "mode": "whole", "status": "ok", "correct": True},
-        {**row, "mode": "whole", "status": "upstream_error", "correct": False, "total_tokens": None},
-        {**row, "mode": "chunks", "status": "ok", "correct": False, "total_tokens": 15},
+        {**row, "question": "q1", "mode": "whole", "status": "ok", "correct": True},
+        {**row, "question": "q2", "mode": "whole", "status": "upstream_error", "correct": False, "total_tokens": None},
+        {**row, "question": "q1", "mode": "chunks", "status": "ok", "correct": False, "total_tokens": 15},
     ]
     summary = benchmark.summarize(results, ("chunks", "whole"))
-    assert summary["whole"] == {"requests": 2, "failed": 1, "correct": 1, "input_tokens": 100, "output_tokens": 10,
-                                "thought_tokens": 5, "total_tokens": 115, "latency_ms": 1.0}
+    assert summary["whole"] == {"requests": 2, "failed": 1, "compared": 1, "correct": 1, "input_tokens": 100,
+                                "output_tokens": 10, "thought_tokens": 5, "total_tokens": 115, "latency_ms": 1.0}
     assert summary["chunks"]["total_tokens"] == 15
     assert summary["chunks"]["correct"] == 0
     assert "none" not in summary
@@ -62,7 +62,8 @@ def test_the_report_has_no_averages_for_a_mode_whose_requests_all_failed():
           "thought_tokens": None, "total_tokens": 110, "latency_ms": 900.0}
     failed = {"mode": "whole", "status": "upstream_error", "correct": False, "input_tokens": None,
               "output_tokens": None, "thought_tokens": None, "total_tokens": None, "latency_ms": 30000.0}
-    lines = benchmark.report(benchmark.summarize([ok, failed, failed], ("chunks", "whole"))).splitlines()
+    results = [{**row, "question": question} for row in (ok, failed) for question in ("q1", "q2")]
+    lines = benchmark.report(benchmark.summarize(results, ("chunks", "whole")), results).splitlines()
 
     table = {line.split()[0]: line.split()[1:] for line in lines[1:6]}
     assert table == {
@@ -72,8 +73,37 @@ def test_the_report_has_no_averages_for_a_mode_whose_requests_all_failed():
         "total_tokens": ["110", "-"],
         "latency_ms": ["900", "-"],
     }
-    assert lines[6].split() == ["correct", "1/1", "0/0"]
-    assert lines[7] == "failed requests: {'whole': 2}"
+    assert lines[6].split() == ["correct", "2/2", "0/0"]
+    # whole answered none, so it doesn't take chunks' questions away (none was answered in every mode)
+    assert lines[7:] == ["over the 2 of 2 questions answered in every mode but whole, which answered none",
+                         "failed requests: {'whole': 2}",
+                         "  whole  upstream_error   q1",
+                         "  whole  upstream_error   q2"]
+
+
+def test_every_mode_is_averaged_over_the_questions_every_mode_answered():
+    # q2 is the big one, and its whole-docs request timed out. Over each mode's own answers,
+    # none and chunks would count it and whole wouldn't: whole would look cheaper than it is
+    def row(question, mode, tokens, correct=True):
+        return {"question": question, "mode": mode, "status": "ok", "correct": correct, "input_tokens": tokens - 5,
+                "output_tokens": 5, "thought_tokens": None, "total_tokens": tokens, "latency_ms": tokens * 10.0}
+
+    timed_out = {"question": "q2", "mode": "whole", "status": "timeout", "correct": False, "input_tokens": None,
+                 "output_tokens": None, "thought_tokens": None, "total_tokens": None, "latency_ms": 120000.0}
+    results = [row("q1", "none", 10), row("q1", "chunks", 100), row("q1", "whole", 1000),
+               row("q2", "none", 90, correct=False), row("q2", "chunks", 900), timed_out,
+               row("q3", "none", 20), row("q3", "chunks", 200), row("q3", "whole", 2000, correct=False)]
+    summary = benchmark.summarize(results)
+
+    assert {mode: summary[mode]["total_tokens"] for mode in benchmark.MODES} == {"none": 15, "chunks": 150, "whole": 1500}
+    assert {mode: summary[mode]["latency_ms"] for mode in benchmark.MODES} == {"none": 150, "chunks": 1500, "whole": 15000}
+    assert {mode: summary[mode]["correct"] for mode in benchmark.MODES} == {"none": 2, "chunks": 2, "whole": 1}
+    assert summary["whole"]["requests"] == 3 and summary["whole"]["failed"] == 1  # every request still counts here
+    lines = benchmark.report(summary, results).splitlines()
+    assert lines[6].split() == ["correct", "2/2", "2/2", "1/2"]
+    assert lines[7:] == ["over the 2 of 3 questions answered in every mode",
+                         "failed requests: {'whole': 1}",
+                         "  whole  timeout          q2"]
 
 
 @pytest.mark.parametrize("options", [

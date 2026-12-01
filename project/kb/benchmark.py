@@ -8,8 +8,9 @@ POST /ask with caching and compression off:
     whole   every page of the doc set, then the question
 
 and the report compares the tokens Gemini reports and how many answers have the
-expected answer in them. The answer check only looks for a keyword, so it
-catches an answer that misses the point, not a subtly wrong one.
+expected answer in them, over the questions answered in every mode. The answer
+check only looks for a keyword, so it catches an answer that misses the point,
+not a subtly wrong one.
 
 There are two doc sets:
 
@@ -163,11 +164,15 @@ def ask(main, question, mode, whole, index, retries, backoff):
 
 
 def summarize(results, modes=MODES):
-    """Averages per mode, over the requests that succeeded."""
+    """Each mode's requests and failures, and its averages and correct answers over the questions
+    answered in every mode: a question that failed in one mode would otherwise count in the other
+    modes only. A mode that answered none has no averages, and leaves the others their questions."""
+    answered = [{r["question"] for r in results if r["mode"] == mode and r["status"] == "ok"} for mode in modes]
+    compared = set.intersection(*[questions for questions in answered if questions] or [set()])
     summary = {}
     for mode in modes:
         rows = [r for r in results if r["mode"] == mode]
-        ok = [r for r in rows if r["status"] == "ok"]
+        ok = [r for r in rows if r["status"] == "ok" and r["question"] in compared]
 
         def average(column):
             values = [r[column] for r in ok if r[column] is not None]
@@ -175,7 +180,8 @@ def summarize(results, modes=MODES):
 
         summary[mode] = {
             "requests": len(rows),
-            "failed": len(rows) - len(ok),
+            "failed": sum(r["status"] != "ok" for r in rows),
+            "compared": len(ok),
             "correct": sum(r["correct"] for r in ok),
             "input_tokens": average("input_tokens"),
             "output_tokens": average("output_tokens"),
@@ -186,19 +192,25 @@ def summarize(results, modes=MODES):
     return summary
 
 
-def report(summary):
+def report(summary, results):
     modes = list(summary)
     lines = [f"{'average':<16}" + "".join(f"{mode:>10}" for mode in modes)]
     for column in ("input_tokens", "output_tokens", "thought_tokens", "total_tokens", "latency_ms"):
         values = (summary[mode][column] for mode in modes)
-        # None: no request succeeded (0 would look like the cheapest mode), or Gemini didn't report it
+        # None: no question to compare (0 would look like the cheapest mode), or Gemini didn't report it
         lines.append(f"{column:<16}" + "".join("-".rjust(10) if value is None else f"{value:>10.0f}" for value in values))
     lines.append(f"{'correct':<16}" + "".join(
-        f"{summary[mode]['correct']:>7}/{summary[mode]['requests'] - summary[mode]['failed']:<2}" for mode in modes
+        f"{summary[mode]['correct']:>7}/{summary[mode]['compared']:<2}" for mode in modes
     ))
     failed = {mode: summary[mode]["failed"] for mode in modes if summary[mode]["failed"]}
     if failed:
+        compared = max(summary[mode]["compared"] for mode in modes)  # the same in every mode that answered any
+        silent = [mode for mode in modes if summary[mode]["failed"] == summary[mode]["requests"]]
+        but = f" but {', '.join(silent)}, which answered none" if 0 < len(silent) < len(modes) else ""
+        questions = len({r["question"] for r in results})
+        lines.append(f"over the {compared} of {questions} questions answered in every mode{but}")
         lines.append(f"failed requests: {failed}")
+        lines += [f"  {r['mode']:<6} {r['status']:<16} {r['question']}" for r in results if r["status"] != "ok"]
     return "\n".join(lines)
 
 
@@ -252,7 +264,7 @@ def run(docs="fastapi", modes=MODES, limit=None, delay=5.0, retries=4, backoff=2
             time.sleep(delay)
 
     summary = summarize(results, modes)
-    text = report(summary)
+    text = report(summary, results)
     meta = {"docs": docs, "modes": list(modes), "model": main.MODEL, "questions": len(cases), "pages": len(whole)}
     (out / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in results), encoding="utf-8")
     (out / "summary.json").write_text(json.dumps({**meta, "summary": summary}, indent=2), encoding="utf-8")
