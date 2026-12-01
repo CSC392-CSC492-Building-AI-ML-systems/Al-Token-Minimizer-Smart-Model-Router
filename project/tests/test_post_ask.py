@@ -195,6 +195,22 @@ def test_post_ask_rejects_a_limit_below_one(client, limit):
     assert client.post("/ask", json={"prompt": "hello", "soft_output_limit": limit}).status_code == 422
 
 
+@pytest.mark.parametrize("limit", [2**63, 10**20])
+def test_ask_rejects_a_limit_too_big_to_save(monkeypatch, client, limit):
+    # SQLite can't store it, so the reply would come back without a telemetry row
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kw: ok_reply())
+    assert client.post("/ask", json={"prompt": "hello", "soft_output_limit": limit}).status_code == 422
+    assert client.get("/ask", params={"prompt": "hello", "soft_output_limit": limit}).status_code == 422
+
+
+@pytest.mark.parametrize("prompt", ["", " \n\t"])
+def test_ask_rejects_an_empty_prompt(monkeypatch, client, prompt):
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kw: ok_reply())
+    assert client.post("/ask", json={"prompt": prompt}).status_code == 422
+    assert client.get("/ask", params={"prompt": prompt}).status_code == 422
+    assert db.fetch_requests() == []
+
+
 def test_get_ask_takes_a_soft_limit(monkeypatch, client):
     sent = {}
     monkeypatch.setattr(main.client.interactions, "create", lambda **kw: sent.update(kw) or ok_reply())

@@ -57,7 +57,7 @@ an HTTP error and detail containing status and request_id. A Gemini call that
 takes longer than GEMINI_TIMEOUT_SECONDS (default 120) fails with 504 and status
 timeout, instead of waiting forever on a dead connection. Partial model
 responses remain marked not_completed in telemetry and are never cached.
-Invalid request settings return 422 before provider calls.
+An empty prompt and invalid request settings return 422 before provider calls.
 GET /ask?prompt=... remains compatible, uses the configured default compression,
 and bypasses the response cache. Prefer POST to keep prompts out of URLs.
 
@@ -158,7 +158,7 @@ SOFT OUTPUT LIMIT (CSC-19)
 An optional add-on, off by default, so the compression levels above (none
 included) behave exactly as described unless a request asks for it. There is
 no hard cap on replies, so nothing is ever cut off. Send "soft_output_limit": 500
-(GET /ask takes it as a query parameter) and, after the compression stages run,
+(1 to 1,000,000; GET /ask takes it as a query parameter) and, after the compression stages run,
 one line is added to the end of the system prompt asking Gemini to aim for
 under 500 output tokens and to always finish its answer anyway. It works with
 any compression level, e.g. on top of concise guidance with "light" or "full".

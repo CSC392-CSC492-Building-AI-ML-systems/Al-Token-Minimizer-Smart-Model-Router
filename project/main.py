@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from google import genai
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 import db
 from cache import semantic
@@ -73,6 +73,9 @@ model_package = ModelPackage(pricing=None, tokenizer=GeminiTokenCounter(client, 
 # (thinking not included). Nothing is cut off, a reply that goes over is only
 # flagged (see _call_gemini).
 DEFAULT_SOFT_OUTPUT_LIMIT = None
+# Far above any reply. Much bigger numbers don't fit the db's integer column,
+# and the request would be answered without a telemetry row.
+MAX_SOFT_OUTPUT_LIMIT = 1_000_000
 DEFAULT_COMPRESSION = pipeline.validate_pipeline(os.environ.get("COMPRESSION_LEVEL", pipeline.DEFAULT_PIPELINE))
 # How many knowledge-base chunks go before the prompt when a request asks for them.
 KB_TOP_K = 3
@@ -109,8 +112,22 @@ def _ms_since(start):
 #   record.status = db.STATUS_OK 
 #   .........
 #   db.insert_request(record) <-- this actually saves to the sqlite
+def _not_blank(prompt: str) -> str:
+    if not prompt.strip():
+        raise ValueError("the prompt is empty")
+    return prompt
+
+
+# For both /ask endpoints: 422 before anything is sent to Gemini
+PromptText = Annotated[str, AfterValidator(_not_blank)]
+SoftOutputLimit = Annotated[int | None, Field(gt=0, le=MAX_SOFT_OUTPUT_LIMIT)]
+
+
 @app.get("/ask")
-def ask(prompt: str, soft_output_limit: Annotated[int | None, Query(gt=0)] = DEFAULT_SOFT_OUTPUT_LIMIT):
+def ask(
+    prompt: Annotated[PromptText, Query()],
+    soft_output_limit: Annotated[SoftOutputLimit, Query()] = DEFAULT_SOFT_OUTPUT_LIMIT,
+):
     record = db.RequestRecord(endpoint="/ask", model=MODEL)
     try:
         text = _answer(
@@ -123,7 +140,7 @@ def ask(prompt: str, soft_output_limit: Annotated[int | None, Query(gt=0)] = DEF
 
 
 class AskRequest(BaseModel):
-    prompt: str
+    prompt: PromptText
     system: str | None = None  # sent as Gemini's system_instruction
     # Presets are shortcuts for ordered stages; callers can choose either form.
     compression: str | None = None
@@ -131,7 +148,7 @@ class AskRequest(BaseModel):
     cache: Literal["off", "use", "refresh"] = "off"
     # reply length in output tokens the model is asked to stay under. Leave it out
     # (or null) for no limit
-    soft_output_limit: int | None = Field(DEFAULT_SOFT_OUTPUT_LIMIT, gt=0)
+    soft_output_limit: SoftOutputLimit = DEFAULT_SOFT_OUTPUT_LIMIT
     # Knowledge-base chunks before the prompt, off unless asked for. kb uses the
     # default chunking strategy; naming one in kb_strategy turns kb on too.
     kb: bool = False
