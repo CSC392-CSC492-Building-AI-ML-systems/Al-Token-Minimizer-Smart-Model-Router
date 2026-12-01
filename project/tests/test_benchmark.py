@@ -267,6 +267,16 @@ def test_jev_only_asked_about_failed_judgeable_checks(monkeypatch, tmp_path):
     assert graded["verbose_json"]["passed"] is False
 
 
+@pytest.mark.parametrize("value", ["your-key-here", ""])
+def test_no_real_open_router_key_grades_with_the_checks_only(monkeypatch, capsys, value):
+    # "your-key-here" is what an older .env.example had, so copies of it still do
+    monkeypatch.setattr(run, "load_dotenv", lambda: None)  # not the developer's own .env
+    monkeypatch.setenv("OPEN_ROUTER_KEY", value)
+
+    assert not run._judge_key(use_judge=True)
+    assert "OPEN_ROUTER_KEY not set" in capsys.readouterr().out
+
+
 def test_run_stops_when_the_quota_is_used_up(monkeypatch, tmp_path):
     def fake_create(model, input, system_instruction=None):
         raise RateLimited("quota")

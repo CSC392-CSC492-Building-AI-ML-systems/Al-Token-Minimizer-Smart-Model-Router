@@ -348,6 +348,8 @@ def grade(out, use_judge=True, threshold=0.8):
 def _judge_key(use_judge):
     load_dotenv()
     api_key = os.environ.get("OPEN_ROUTER_KEY")
+    if api_key == "your-key-here":  # left from an older .env.example, which had it set
+        api_key = None
     if use_judge and not api_key:
         print("OPEN_ROUTER_KEY not set, grading with the checks only")
     return api_key if use_judge else None
