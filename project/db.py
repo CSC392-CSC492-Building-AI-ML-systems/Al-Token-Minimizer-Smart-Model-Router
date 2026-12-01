@@ -12,6 +12,7 @@ import json
 import math
 import os
 import sqlite3
+import time
 import uuid
 from contextlib import closing
 from dataclasses import asdict, dataclass, field, fields
@@ -175,18 +176,31 @@ def init_db(db_path=None):
 
     A db made before a column was added to COLUMNS gets that column added (as
     NULL for the old rows), so an existing telemetry.db keeps working.
+
+    Several processes can do this to the same file at once (uvicorn --workers
+    runs it in each worker). One that runs into another's changes tries again,
+    and then finds them done.
     """
     path = _resolve_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(get_connection(path)) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(SCHEMA)
-        existing = {row["name"] for row in conn.execute("PRAGMA table_info(requests)")}
-        for name, sql_type in COLUMNS.items():
-            if name not in existing:  # new columns are plain types, so ADD COLUMN accepts them
-                conn.execute(f"ALTER TABLE requests ADD COLUMN {name} {sql_type}")
-        conn.commit()
-    return path
+    give_up = time.monotonic() + 10
+    while True:
+        try:
+            with closing(get_connection(path)) as conn:
+                # SQLite doesn't wait for this switch if another connection is busy with the file
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.executescript(SCHEMA)
+                existing = {row["name"] for row in conn.execute("PRAGMA table_info(requests)")}
+                for name, sql_type in COLUMNS.items():
+                    if name not in existing:  # new columns are plain types, so ADD COLUMN accepts them
+                        conn.execute(f"ALTER TABLE requests ADD COLUMN {name} {sql_type}")
+                conn.commit()
+            return path
+        except sqlite3.OperationalError as exc:
+            # "duplicate column name": another process added it after the check above
+            if not ("locked" in str(exc) or "duplicate column name" in str(exc)) or time.monotonic() > give_up:
+                raise
+            time.sleep(0.05)
 
 
 def insert_request(record, db_path=None):
