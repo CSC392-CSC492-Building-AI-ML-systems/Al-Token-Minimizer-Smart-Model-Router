@@ -56,8 +56,10 @@ Returns text, request_id, cache_status, and over_limit (see SOFT OUTPUT LIMIT). 
 an HTTP error and detail containing status and request_id. A Gemini call that
 takes longer than GEMINI_TIMEOUT_SECONDS (default 120, at least 10: Gemini refuses
 a shorter deadline) fails with 504 and status
-timeout, instead of waiting forever on a dead connection. Partial model
-responses remain marked not_completed in telemetry and are never cached.
+timeout, instead of waiting forever on a dead connection. A reply Gemini didn't
+finish, or one that lists errors, is marked not_completed in telemetry and never
+cached; POST fails it with 502 and status not_completed instead of returning the
+partial text, while GET still returns whatever text came back.
 An empty prompt, text that isn't valid Unicode (e.g. a JSON "\udce9" escape on its
 own), and invalid request settings return 422 before provider calls.
 GET /ask?prompt=... remains compatible, uses the configured default compression,

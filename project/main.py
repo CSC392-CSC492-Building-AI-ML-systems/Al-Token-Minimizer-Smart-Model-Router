@@ -255,6 +255,10 @@ def ask_post(body: AskRequest):
         )
     except Exception:
         raise _request_error(record) from None
+    if record.status == db.STATUS_NOT_COMPLETED:
+        # Gemini stopped before the end or listed errors: whatever text came back
+        # is partial, so it's a failed request, not an answer (it's never cached either)
+        raise _request_error(record)
     return {
         "text": text,
         "request_id": record.request_id,

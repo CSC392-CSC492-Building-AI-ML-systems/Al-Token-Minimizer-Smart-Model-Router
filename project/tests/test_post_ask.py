@@ -122,6 +122,28 @@ def test_post_ask_failure_still_gives_request_id(monkeypatch, client):
     assert row["http_status"] == 429
 
 
+@pytest.mark.parametrize("unfinished", [
+    {"status": "failed"},
+    {"status": "incomplete"},
+    {"errors": [SimpleNamespace(code="oops", message="something broke")]},
+])
+def test_post_ask_reply_gemini_didnt_finish_is_a_502(monkeypatch, client, unfinished):
+    reply = ok_reply("half an answ")
+    for key, value in unfinished.items():
+        setattr(reply, key, value)
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kw: reply)
+
+    response = client.post("/ask", json={"prompt": "hello"})
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["status"] == db.STATUS_NOT_COMPLETED
+    assert "half an answ" not in response.text
+    [row] = db.fetch_requests(request_id=detail["request_id"])
+    assert row["status"] == db.STATUS_NOT_COMPLETED
+    assert row["total_tokens"] == 35  # the tokens it used are still counted
+
+
 def test_post_ask_runs_the_stages(monkeypatch, client):
     sent = {}
     monkeypatch.setitem(pipeline.STAGES, "shout", lambda p: pipeline.Prompt(p.text.upper(), p.system))
