@@ -174,7 +174,7 @@ def test_context_modes_record_paraphrase_context_and_allow_semantic_miss(
         ),
     )
 
-    def proxy_request(client, case, question, strategy, cache_mode):
+    def proxy_request(client, case, question, strategy, cache_mode, retrieved=None):
         main.retrieve(question, main.KB_TOP_K, strategy)
         return next(proxy_responses)
 
@@ -449,7 +449,7 @@ def test_a_blank_proxy_answer_stops_the_case_before_the_cache_requests(monkeypat
     monkeypatch.setattr(benchmark_run, "_direct_answer", lambda *args, **kwargs: {"text": "a", "usage": {}})
     sent = []
 
-    def proxy_request(client, case, question, strategy, cache_mode):
+    def proxy_request(client, case, question, strategy, cache_mode, retrieved=None):
         sent.append(cache_mode)
         return {"text": "  ", "request_id": "generated", "cache_status": "refresh", "cache_hit": None}
 
@@ -461,3 +461,92 @@ def test_a_blank_proxy_answer_stops_the_case_before_the_cache_requests(monkeypat
     with pytest.raises(RuntimeError, match="blank"):
         benchmark_run.run_case(case, object(), "model", "semantic", {"kb_version": "v1"}, object(), main)
     assert sent == ["refresh"]  # the exact and semantic requests would only fail after it
+
+
+def reply(text):
+    return SimpleNamespace(
+        id="v1", status="completed", model="model", output_text=text, errors=None,
+        usage=SimpleNamespace(total_input_tokens=10, total_output_tokens=5, total_thought_tokens=0,
+                              total_cached_tokens=0, total_tokens=15),
+    )
+
+
+SAMPLE_CASE = {"id": "sample", "question": "original question?", "paraphrase": "similar question?",
+               "expected_evidence": "retrieval proof", "system": "Use context.", "compression_stages": []}
+DIRECT_CLIENT = SimpleNamespace(interactions=SimpleNamespace(create=lambda **kwargs: reply("retrieval proof")))
+
+
+@pytest.fixture
+def proxy(monkeypatch, tmp_path):
+    """The real app for run_case, on a temp db, with token counts and the KB faked.
+    Tests fake its Gemini calls (main.client.interactions.create)."""
+    os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs one at import
+    import db
+    import kb.retrieve
+    import main
+    from fastapi.testclient import TestClient
+    from response_cache import ResponseCache
+
+    monkeypatch.setenv("TELEMETRY_DB_PATH", str(tmp_path / "telemetry.db"))
+    db.init_db()
+    monkeypatch.setattr(main, "response_cache", ResponseCache())
+    monkeypatch.setattr(main.model_package.tokenizer, "count", lambda text: len(text.split()))
+    monkeypatch.setattr(kb.retrieve, "retrieve",
+                        lambda question, k, strategy, index=None: [{"id": "page.md#0", "text": "retrieval proof"}])
+    monkeypatch.setattr(benchmark_run.time, "sleep", lambda seconds: None)
+    with TestClient(main.app, raise_server_exceptions=False) as client:
+        yield client, main
+
+
+def test_the_retrieval_check_still_sees_what_the_try_that_answered_retrieved(proxy, monkeypatch):
+    # the paraphrase's first try gets a 429, and the try that answers retrieves another chunk
+    import kb.retrieve
+
+    client, main = proxy
+    calls = []
+
+    def retrieve(question, k, strategy, index=None):
+        after_the_429 = len(calls) >= 2
+        return [{"id": "other.md#0" if after_the_429 else "page.md#0", "text": "retrieval proof"}]
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 2:
+            raise RateLimited("slow down")
+        return reply("retrieval proof")
+
+    monkeypatch.setattr(kb.retrieve, "retrieve", retrieve)
+    monkeypatch.setattr(main.client.interactions, "create", create)
+
+    # one chunk per request, the paraphrase's from the try that answered and not the one before it
+    with pytest.raises(AssertionError, match=r"differed .*: \['page.md#0', 'page.md#0', 'other.md#0'\] != "):
+        benchmark_run.run_case(
+            SAMPLE_CASE, DIRECT_CLIENT, main.MODEL, "semantic", {"kb_version": "v1"}, client, main, "per-question"
+        )
+    assert len(calls) == 3  # the 429 and two answers
+
+
+@pytest.mark.parametrize("context_mode", benchmark_run.CONTEXT_MODES)
+@pytest.mark.parametrize("limited_call", [1, 2])  # the first answer's, or the paraphrase's
+def test_a_proxy_request_tried_again_is_checked_on_what_the_try_that_answered_retrieved(
+    proxy, monkeypatch, context_mode, limited_call
+):
+    # the proxy retrieves before it calls Gemini, so the try that got the 429 had retrieved too
+    client, main = proxy
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == limited_call:
+            raise RateLimited("slow down")
+        return reply("retrieval proof")
+
+    monkeypatch.setattr(main.client.interactions, "create", create)
+
+    result = benchmark_run.run_case(
+        SAMPLE_CASE, DIRECT_CLIENT, main.MODEL, "semantic", {"kb_version": "v1"}, client, main, context_mode
+    )
+
+    assert result["exact_cache_hit"] is True
+    assert result["proxy_output"] == "retrieval proof"
+    assert len(calls) == 3  # the 429 and two answers (the tests have no semantic cache)

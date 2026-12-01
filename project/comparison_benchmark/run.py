@@ -144,8 +144,15 @@ def _net_comparison(baseline_usages, proxy_usages):
     }
 
 
-def _proxy_request(client, case, question, strategy, cache_mode):
+def _proxy_request(client, case, question, strategy, cache_mode, retrieved=None):
+    """POST /ask, tried again as _retrying does. The proxy retrieves KB chunks before
+    it calls Gemini, so a try that failed had added their ids to `retrieved` (run_case's
+    list) too: they're taken out again before the next try."""
+    retrieved = [] if retrieved is None else retrieved
+    start = len(retrieved)
+
     def post():
+        del retrieved[start:]
         response = client.post(
             "/ask",
             json={
@@ -316,16 +323,16 @@ def run_case(
     main.retrieve = benchmark_retrieve
     try:
         generated = _proxy_request(
-            proxy_client, case, case["question"], strategy, "refresh"
+            proxy_client, case, case["question"], strategy, "refresh", retrieved_for_proxy
         )
         if not generated["text"].strip():
             # not cached, so the exact repeat would be generated again and fail as a miss
             raise RuntimeError(f"The proxy's answer for case {case['id']!r} is blank, so it isn't cached")
         exact = _proxy_request(
-            proxy_client, case, case["question"], strategy, "use"
+            proxy_client, case, case["question"], strategy, "use", retrieved_for_proxy
         )
         semantic = _proxy_request(
-            proxy_client, case, case["paraphrase"], strategy, "use"
+            proxy_client, case, case["paraphrase"], strategy, "use", retrieved_for_proxy
         )
     finally:
         main.retrieve = original_retrieve
