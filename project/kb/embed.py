@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 
 import numpy as np
-from filelock import FileLock, Timeout  # installed with sentence-transformers (huggingface_hub and torch use it)
+from filelock import FileLock, Timeout
 
 from kb.chunk import CHUNKERS, DEFAULT_STRATEGY, chunk_pages
 from kb.load import kb_version, load_corpus
