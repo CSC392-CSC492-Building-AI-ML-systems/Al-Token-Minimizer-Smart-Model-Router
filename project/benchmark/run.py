@@ -77,7 +77,8 @@ ROW_COLUMNS = (
     "over_limit",
     "over_limit_by",
 )
-RETRY_HTTP = {429, 500, 503}  # rate limited or overloaded ("high demand"): wait and try again
+# rate limited, overloaded ("high demand") or out of time (504 DEADLINE_EXCEEDED): wait and try again
+RETRY_HTTP = {429, 500, 502, 503, 504}
 RETRY_STATUSES = {"timeout", "connection_error"}
 
 

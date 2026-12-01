@@ -240,6 +240,26 @@ def test_run_retries_rate_limits(monkeypatch, tmp_path):
     assert len(db.fetch_requests(out / "telemetry.db")) == 2  # the 429 is kept too
 
 
+@pytest.mark.parametrize("code", [500, 502, 503, 504])
+def test_run_retries_gemini_server_errors(monkeypatch, tmp_path, code):
+    # --retries is for "429/5xx/timeouts"
+    calls = []
+
+    def fake_create(model, input, system_instruction=None):
+        calls.append(input)
+        if len(calls) == 1:
+            raise type("ServerError", (Exception,), {"status_code": code})("try again later")
+        return ok_reply("22.2")
+
+    monkeypatch.setattr(main.client.interactions, "create", fake_create)
+
+    out = run.run(run_args(tmp_path, tests=["control_short"], repeats=1))
+
+    [row] = _rows(out)
+    assert row["attempts"] == 2
+    assert row["status"] == db.STATUS_OK
+
+
 def test_jev_only_asked_about_failed_judgeable_checks(monkeypatch, tmp_path):
     def fake_create(model, input, system_instruction=None):
         if VERBOSE_JSON_SYSTEM in (system_instruction or ""):
