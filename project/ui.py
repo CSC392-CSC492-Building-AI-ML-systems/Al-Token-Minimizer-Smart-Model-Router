@@ -5,7 +5,7 @@ Then run this:       streamlit run ui.py
 """
 
 import time
-from datetime import datetime, time as dtime, timezone
+from datetime import datetime, time as dtime, timedelta, timezone
 from urllib.parse import quote
 
 import requests
@@ -364,8 +364,11 @@ with tab_telemetry:
     since = until = None
     if use_dates:
         d1, d2 = st.columns(2)
-        start_date = d1.date_input("Since (inclusive)")
-        end_date = d2.date_input("Until (exclusive)")
+        # today in UTC, to match the label (the pickers default to the local date), and
+        # Until on the day after: it's exclusive, so the same day would be an empty range
+        today = datetime.now(timezone.utc).date()
+        start_date = d1.date_input("Since (inclusive)", value=today)
+        end_date = d2.date_input("Until (exclusive)", value=today + timedelta(days=1))
         since = datetime.combine(start_date, dtime.min, tzinfo=timezone.utc).isoformat()
         until = datetime.combine(end_date, dtime.min, tzinfo=timezone.utc).isoformat()
 
