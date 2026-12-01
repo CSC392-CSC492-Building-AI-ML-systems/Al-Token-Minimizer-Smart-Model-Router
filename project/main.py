@@ -55,11 +55,13 @@ app = FastAPI(lifespan=lifespan)
 async def _validation_error(request, exc):
     try:
         return await request_validation_exception_handler(request, exc)  # FastAPI's own 422
-    except UnicodeEncodeError:
-        # That sends the bad input back as UTF-8, which half a surrogate pair can't be
-        # (e.g. {"prompt": "caf\udce9"}), and the request would fail with a 500.
-        # json.dumps escapes it instead.
-        body = json.dumps({"detail": jsonable_encoder(exc.errors())})
+    except UnicodeError:
+        # That sends the bad input back as UTF-8 text, which half a surrogate pair
+        # (e.g. {"prompt": "caf\udce9"}) can't be, nor a body that isn't JSON or
+        # UTF-8 (e.g. sent as text/plain), and the request would fail with a 500.
+        # So leave the input out, and let json.dumps escape the rest.
+        errors = [{key: value for key, value in error.items() if key != "input"} for error in exc.errors()]
+        body = json.dumps({"detail": jsonable_encoder(errors)})
         return Response(body, status_code=422, media_type="application/json")
 
 

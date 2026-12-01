@@ -253,6 +253,25 @@ def test_ask_rejects_text_that_isnt_unicode(monkeypatch, client, body):
     assert db.fetch_requests() == []
 
 
+@pytest.mark.parametrize("path, body, content_type", [
+    ("/ask", b"\xff\xfe", "text/plain"),
+    ("/ask", b"prompt=caf\xe9", "application/x-www-form-urlencoded"),
+    ("/kb/pages", b"caf\xe9", "text/plain"),
+    ("/kb/pages", b"\xff", None),
+])
+def test_a_body_that_isnt_json_or_utf8_gets_a_422(monkeypatch, client, path, body, content_type):
+    # Unless it's sent as JSON the body is checked as bytes, which the 422 sends back
+    sent = []
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kw: sent.append(kw) or ok_reply())
+
+    response = client.post(path, content=body, headers={"Content-Type": content_type} if content_type else {})
+
+    assert response.status_code == 422
+    assert response.json()["detail"]
+    assert sent == []
+    assert db.fetch_requests() == []
+
+
 def test_get_ask_takes_a_soft_limit(monkeypatch, client):
     sent = {}
     monkeypatch.setattr(main.client.interactions, "create", lambda **kw: sent.update(kw) or ok_reply())
