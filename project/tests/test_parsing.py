@@ -266,6 +266,30 @@ def test_real_sdk_http_error_keeps_metadata_only(monkeypatch, client):
     assert row["error_message"] is None
 
 
+@pytest.mark.parametrize("code, http_code", [(429, 429), (503, 502)])
+def test_real_sdk_token_count_http_error(monkeypatch, client, code, http_code):
+    # models.count_tokens raises the SDK's other error class, which has .code, not .status_code
+    error = {"error": {"code": code, "message": "Try again later.", "status": "UNAVAILABLE"}}
+
+    def handler(request):
+        if request.url.path.endswith(":countTokens"):
+            return httpx.Response(code, json=error)
+        return httpx.Response(200, json=real_body())
+
+    fake_gemini_http(monkeypatch, handler)
+    monkeypatch.setattr(main.model_package.tokenizer, "client", main.client)
+    monkeypatch.delattr(main.model_package.tokenizer, "count")  # count through the SDK again
+
+    response = client.post("/ask", json={"prompt": "hello"})
+    [row] = db.fetch_requests()
+
+    assert response.status_code == http_code
+    assert row["status"] == db.STATUS_UPSTREAM_ERROR
+    assert row["http_status"] == code
+    assert row["error_type"] == ("ClientError" if code < 500 else "ServerError")
+    assert row["error_message"] is None
+
+
 def test_real_sdk_http_error_in_a_list_keeps_metadata_only(monkeypatch, client):
     # the shape a project with no prepaid credits left gets back (message shortened)
     error = [{"error": {"code": 402, "message": "Your prepayment credits are depleted.", "status": "RESOURCE_EXHAUSTED"}}]

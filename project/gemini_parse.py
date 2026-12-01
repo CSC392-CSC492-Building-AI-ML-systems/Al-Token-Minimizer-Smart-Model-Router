@@ -15,6 +15,7 @@ reads too.
 """
 
 import httpx
+from google.genai import errors as genai_errors
 
 import db
 
@@ -85,6 +86,8 @@ def fill_from_error(record, exc):
     # is a kind of APIConnectionError, so it's checked first)
     names = {cls.__name__ for cls in type(exc).__mro__}
     status_code = getattr(exc, "status_code", None)
+    if status_code is None and isinstance(exc, genai_errors.APIError):
+        status_code = exc.code  # models.count_tokens raises these, with the code in .code
     if isinstance(exc, httpx.TimeoutException) or "APITimeoutError" in names:
         record.status = db.STATUS_TIMEOUT
     elif isinstance(exc, (httpx.TransportError, httpx.NetworkError)) or (
@@ -98,7 +101,7 @@ def fill_from_error(record, exc):
         # its message has the whole response body in it, which for a 2xx is the
         # answer itself, so only keep Gemini's own error ({"error": {...}}) if there is one.
         # Some errors (e.g. 402 out of prepaid credits) come wrapped in a list: [{"error": {...}}]
-        body = getattr(exc, "body", None)
+        body = getattr(exc, "body", getattr(exc, "details", None))
         if isinstance(body, list) and body:
             body = body[0]
         error = _get(body, "error")
