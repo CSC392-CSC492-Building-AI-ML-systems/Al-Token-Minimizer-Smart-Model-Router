@@ -64,6 +64,27 @@ def test_python_preserves_multiline_string_bytes_and_type_directives():
     assert ast.dump(ast.parse(compressed, type_comments=True)) == ast.dump(ast.parse(source, type_comments=True))
 
 
+@pytest.mark.parametrize(("source", "expected"), [
+    # an own-line comment stays above the argument it describes
+    ("limits = dict(\n    timeout=30,\n    # must stay below 5, or the API bans the key\n    retries=3,\n)\n",
+     "limits =dict (\ntimeout =30 ,\n# must stay below 5, or the API bans the key\nretries =3 ,\n)\n"),
+    ('RATE_LIMITS = {\n    "free": 10,\n    # enterprise customers have no limit\n    "enterprise": None,\n}\n',
+     'RATE_LIMITS ={\n"free":10 ,\n# enterprise customers have no limit\n"enterprise":None ,\n}\n'),
+    # a trailing comment stays with the code on its own line only
+    ("def connect(\n    host,\n    # seconds; 0 disables the timeout\n    timeout=10,\n    retries=3,  # per host\n):\n"
+     "    pass\n",
+     "def connect (\nhost ,\n# seconds; 0 disables the timeout\ntimeout =10 ,\nretries =3 ,# per host\n):\n pass \n"),
+    ("total = price + \\\n    tax  # tax is already included\n",
+     "total =price +\\\ntax # tax is already included\n"),
+    # a statement without a comment of its own is still joined
+    ("# no comment inside\nvalues = [\n    1,\n    2,\n]\nlimits = dict(\n    timeout=30,  # seconds\n"
+     "    retries=3,\n)\n",
+     "# no comment inside\nvalues =[1 ,2 ,]\nlimits =dict (\ntimeout =30 ,# seconds\nretries =3 ,\n)\n"),
+], ids=["arguments", "entries", "signature", "backslash", "uncommented"])
+def test_python_comments_keep_the_lines_they_describe(source, expected):
+    assert contents(compress_code_blocks(fenced(source))) == expected
+
+
 @pytest.mark.parametrize("directive", [
     "# pylint: disable=unused-variable", "# noqa: F841", "# fmt: off",
     "# type: ignore[assignment]", "# isort: skip", "# pyright: strict",

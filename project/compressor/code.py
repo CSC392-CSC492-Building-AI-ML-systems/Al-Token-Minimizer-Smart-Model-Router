@@ -2,9 +2,10 @@
 
 Only structural whitespace is shortened. Comments, docstrings, strings, regexes,
 and template literals can carry information needed to answer the prompt, so they
-are retained. A candidate is accepted only if its syntax and literal tokens are
-unchanged and it is shorter. This preserves syntax, not source coordinates or
-source-reflection results (for example JavaScript Function.toString()).
+are retained, and each comment stays next to the code it describes. A candidate
+is accepted only if its syntax and literal tokens are unchanged and it is
+shorter. This preserves syntax, not source coordinates or source-reflection
+results (for example JavaScript Function.toString()).
 """
 
 import ast
@@ -42,6 +43,47 @@ def _python_payload(tokens):
     return [(item.type, item.string) for item in tokens if item.type not in _PYTHON_LAYOUT]
 
 
+def _join_python(tokens):
+    """Join tokens with the spacing of tokenize.untokenize's compat mode.
+
+    That is a space after each name and number and between adjacent strings,
+    and one space of indentation per block. A comment refers to the code on
+    its lines, so a statement that contains one keeps its line breaks, also
+    backslash continuations, which have no token untokenize could write.
+    """
+    parts, depth, previous = [], 0, None
+    statement = keep_lines = False
+    for index, item in enumerate(tokens):
+        kind = item.type
+        if kind in (token.INDENT, token.DEDENT):
+            depth += 1 if kind == token.INDENT else -1
+            continue
+        if kind == token.ENDMARKER:
+            break
+        if kind == token.NEWLINE:
+            statement = keep_lines = False
+        elif kind == tokenize.NL:
+            # NEWLINE ends a Python statement. NL is optional layout, except
+            # when it terminates a comment or is in a statement with one.
+            if not keep_lines and (previous is None or previous.type != tokenize.COMMENT):
+                continue
+        elif previous is None or previous.type in (token.NEWLINE, tokenize.NL):
+            if not statement and kind != tokenize.COMMENT:
+                statement, end = True, index
+                while tokens[end].type not in (token.NEWLINE, token.ENDMARKER):
+                    end += 1
+                keep_lines = any(tokens[i].type == tokenize.COMMENT for i in range(index, end))
+            parts.append(" " * depth)
+        elif keep_lines and item.start[0] > previous.end[0]:
+            # The line was continued with a backslash, which has no token.
+            parts.append("\\\n" + " " * depth)
+        elif kind == token.STRING and previous.type == token.STRING:
+            parts.append(" ")
+        parts.append(item.string + " " if kind in (token.NAME, token.NUMBER) else item.string)
+        previous = item
+    return "".join(parts)
+
+
 def _compress_python(source):
     try:
         original = ast.parse(source, type_comments=True)
@@ -57,22 +99,7 @@ def _compress_python(source):
             # Tool directives can depend on line numbers and indentation, which
             # AST equality alone does not capture. Source reflection does too.
             return source
-        compact_tokens = []
-        depth = 0
-        for item in original_tokens:
-            value = item.string
-            if item.type == token.INDENT:
-                depth += 1
-                value = " " * depth
-            elif item.type == token.DEDENT:
-                depth -= 1
-            elif item.type == tokenize.NL:
-                # NEWLINE ends a Python statement. NL is optional layout,
-                # except when it terminates a comment.
-                if not compact_tokens or compact_tokens[-1][0] != tokenize.COMMENT:
-                    continue
-            compact_tokens.append((item.type, value))
-        candidate = tokenize.untokenize(compact_tokens)
+        candidate = _join_python(original_tokens)
         if len(candidate) >= len(source):
             return source
         parsed = ast.parse(candidate, type_comments=True)

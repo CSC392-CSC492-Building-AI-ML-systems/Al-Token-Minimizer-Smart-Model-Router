@@ -43,7 +43,7 @@ PIPELINES = {
 }
 DEFAULT_PIPELINE = "none"
 # Bump when stage behavior changes; included in cache identity and telemetry.
-PIPELINE_VERSION = "1"
+PIPELINE_VERSION = "2"
 CONCISE_INSTRUCTION = (
     "Use the shortest complete answer. Preserve required facts, caveats, code, "
     "and requested formatting. Follow any request for detail; avoid filler and repetition."
