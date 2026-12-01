@@ -591,10 +591,11 @@ def _run_cases(direct_client, model, strategy, metadata, context_mode, results, 
             # Fail before paying for model calls if Redis is unavailable.
             from cache import semantic as semantic_cache
             from redis.exceptions import ConnectionError as RedisConnectionError
+            from redis.exceptions import TimeoutError as RedisTimeoutError
 
             try:
                 semantic_cache.warm_up()
-            except RedisConnectionError as exc:
+            except (RedisConnectionError, RedisTimeoutError) as exc:  # not there, or not answering
                 raise RuntimeError(
                     "Semantic-cache check needs Redis Stack; start it from project with `docker compose up -d`"
                 ) from exc

@@ -346,6 +346,34 @@ def test_a_failed_case_keeps_the_report_of_the_cases_before_it(tmp_path, monkeyp
     assert report["error"] == "RuntimeError: Proxy request failed with HTTP 429"
 
 
+@pytest.mark.parametrize("error", ["ConnectionError", "TimeoutError"], ids=["refused", "no answer"])
+def test_a_redis_that_cant_be_used_stops_the_run_before_any_case(tmp_path, monkeypatch, error):
+    # a Redis that takes the connection but never answers raises TimeoutError, which isn't a
+    # ConnectionError: the run stopped with a traceback instead of saying what it needs
+    import dotenv
+    import redis.exceptions
+
+    os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs one at import
+    import main
+    from cache import semantic
+    from comparison_benchmark.setup import FREE_GEMINI_MODEL
+
+    def warm_up():
+        raise getattr(redis.exceptions, error)("Redis at 127.0.0.1:6379")
+
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)  # not the developer's .env
+    monkeypatch.setattr(benchmark_run, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(benchmark_run, "setup_gemini", lambda: (object(), FREE_GEMINI_MODEL))
+    monkeypatch.setattr(benchmark_run, "setup_kb", lambda: ({"strategy": "semantic", "kb_version": "v1"}, None))
+    monkeypatch.setattr(main, "MODEL", FREE_GEMINI_MODEL)
+    monkeypatch.setattr(main, "SEMANTIC_CACHE_ENABLED", True)
+    monkeypatch.setattr(semantic, "warm_up", warm_up)
+    monkeypatch.setattr(benchmark_run, "run_case", lambda *args, **kwargs: pytest.fail("a case ran"))
+
+    with pytest.raises(RuntimeError, match="needs Redis Stack"):
+        benchmark_run.run()
+
+
 def test_the_benchmark_kb_is_the_base_pages_only(monkeypatch, tmp_path):
     # a page added through /kb would change the passages and kb_version from machine to machine
     from comparison_benchmark import setup
