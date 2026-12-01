@@ -10,6 +10,8 @@ Run from the project folder:
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -244,6 +246,69 @@ def test_changes_during_a_rebuild_share_one_rebuild(monkeypatch):
             thread.join(10)
     assert builds == ["token", "token"]
     assert manage.status()["state"] == "ready"
+
+
+def test_a_build_waits_for_another_workers_build_then_reads_the_pages(kb_dirs):
+    """Another process (a server worker, python -m kb.embed) is building the index. A
+    build that waits for it must read the pages after that, or it saves older pages
+    over the newer index."""
+    _, _, index = kb_dirs
+    (index / "token").mkdir(parents=True)
+    hold = ("import sys; from filelock import FileLock; lock = FileLock(sys.argv[1]); lock.acquire(); "
+            "print('held', flush=True); sys.stdin.read()")
+    with subprocess.Popen([sys.executable, "-c", hold, str(index / "token" / "build.lock")],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as other:
+        assert other.stdout.readline() == "held\n"
+        build = threading.Thread(target=embed.build_index, args=("token", index))
+        build.start()
+        build.join(0.5)
+        assert build.is_alive()  # waits its turn
+        manage.add_page("zebras", "Zebras have black and white stripes.")  # saved while it waits
+    build.join(10)  # the other process has ended, and its lock with it
+    meta, _ = retrieve.load_index("token")
+    assert meta["kb_version"] == load.kb_version(load.load_corpus())
+
+
+def test_builds_of_one_index_at_the_same_time_take_turns(kb_dirs, monkeypatch):
+    """Two server workers, or python -m kb.embed during a /kb rebuild, can build the
+    same index at once. Here the second starts while the first is saving its files."""
+    _, _, index = kb_dirs
+    first_saving, second_saving = threading.Event(), threading.Event()
+    real_replace = os.replace
+
+    def replace(src, dst):
+        name = threading.current_thread().name
+        if name == "first" and not first_saving.is_set():
+            first_saving.set()
+            second_saving.wait(1)  # a second build that waits its turn never gets here meanwhile
+        elif name == "second":
+            second_saving.set()
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    errors = []
+
+    def build():
+        try:
+            embed.build_index("token", index)
+        except Exception as exc:  # e.g. FileNotFoundError: the other build moved its temporary files
+            errors.append(exc)
+
+    first = threading.Thread(target=build, name="first")
+    first.start()
+    assert first_saving.wait(10)
+    manage.add_page("zebras", "Zebras have black and white stripes.")  # only the second build can have it
+    second = threading.Thread(target=build, name="second")
+    second.start()
+    for thread in (first, second):
+        thread.join(10)
+
+    assert errors == []
+    meta, vectors = retrieve.load_index("token")
+    assert meta["kb_version"] == load.kb_version(load.load_corpus())
+    # both files come from the same build
+    np.testing.assert_allclose(vectors, FakeModel().encode([chunk["text"] for chunk in meta["chunks"]]))
+    assert not list((index / "token").glob("*.tmp"))
 
 
 def test_index_files_that_dont_match_are_rejected(kb_dirs):
