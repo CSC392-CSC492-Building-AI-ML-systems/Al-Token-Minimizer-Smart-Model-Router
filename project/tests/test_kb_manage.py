@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +27,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import main  # noqa: E402
 from kb import chunk, embed, load, manage, retrieve  # noqa: E402
+
+real_get_model = embed.get_model  # kb_dirs swaps in FakeModel
 
 
 class FakeModel:
@@ -430,6 +433,39 @@ def test_a_damaged_index_is_reported_and_can_be_rebuilt(kb_dirs, client, damage)
 
     assert client.post("/kb/rebuild").status_code == 202
     assert client.get("/kb/status").json()["up_to_date"]
+
+
+# ------------------------------------------------------------------ the model
+
+
+def test_requests_that_load_the_model_at_the_same_time_share_it(monkeypatch):
+    """KB requests right after the server starts run in parallel threads, and must
+    not load an embedding model each."""
+    loads = []
+
+    class SlowModel:
+        def __init__(self, name):
+            loads.append(name)
+            time.sleep(0.2)  # the real one takes a few seconds
+
+    fake = types.ModuleType("sentence_transformers")
+    fake.SentenceTransformer = SlowModel
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+    monkeypatch.setattr(embed, "_model", None)
+    together = threading.Barrier(8, timeout=10)
+    models = []
+
+    def first_kb_request():
+        together.wait()
+        models.append(real_get_model())
+
+    threads = [threading.Thread(target=first_kb_request) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert loads == [embed.EMBEDDING_MODEL]
+    assert len(models) == 8 and all(model is models[0] for model in models)
 
 
 # ------------------------------------------------------------------ HTTP

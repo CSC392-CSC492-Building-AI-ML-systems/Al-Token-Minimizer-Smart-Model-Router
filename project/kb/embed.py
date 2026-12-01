@@ -9,6 +9,7 @@ import argparse
 import errno
 import json
 import os
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -26,15 +27,19 @@ EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"  # same model as the semantic cache
 INDEX_DIR = Path(__file__).parent / "index"
 
 _model = None
+_model_lock = threading.Lock()
 
 
 def get_model():
-    """Load the embedding model once. The first load takes a few seconds."""
+    """Load the embedding model once. The first load takes a few seconds; calls made
+    meanwhile (the server runs requests in parallel threads) wait for it."""
     global _model
     if _model is None:
-        from sentence_transformers import SentenceTransformer
+        with _model_lock:
+            if _model is None:
+                from sentence_transformers import SentenceTransformer
 
-        _model = SentenceTransformer(EMBEDDING_MODEL)
+                _model = SentenceTransformer(EMBEDDING_MODEL)
     return _model
 
 
