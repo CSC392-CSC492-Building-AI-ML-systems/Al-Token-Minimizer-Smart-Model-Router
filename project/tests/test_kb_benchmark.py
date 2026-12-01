@@ -1,6 +1,8 @@
 """kb.benchmark's doc sets, answer check and summary, without Gemini calls."""
 
 import os
+import signal
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -81,12 +83,66 @@ def test_the_report_has_no_averages_for_a_mode_whose_requests_all_failed():
     {"delay": -1},  # failed after the first call
     {"backoff": -1},  # failed after the first 429
     {"delay": float("nan")},
+    {"delay": float("inf")},  # longer than time.sleep can wait: failed after the first call too
+    {"delay": 1e10},
+    {"delay": benchmark.MAX_WAIT + 1},
+    {"backoff": float("inf")},  # and these after the first 429
+    {"backoff": 1e10},
+    {"backoff": benchmark.MAX_WAIT + 1},
 ])
 def test_run_stops_before_any_call_on_options_that_would_waste_it(options, results_dir, monkeypatch):
     monkeypatch.setattr(benchmark, "ask", lambda *args: pytest.fail("asked Gemini"))
     with pytest.raises(SystemExit):
         benchmark.run("zorbit", modes=("none",), **options)
     assert not results_dir.exists()
+
+
+def test_run_takes_the_longest_wait_allowed(results_dir, monkeypatch):
+    waits = []
+    monkeypatch.setattr(benchmark.time, "sleep", waits.append)
+    monkeypatch.setattr(benchmark, "ask", lambda *args: ("an answer", SimpleNamespace(
+        status="ok", input_tokens_reported=10, output_tokens=2, thought_tokens=None, total_tokens=12,
+        latency_total_ms=5.0), 0.0))
+    benchmark.run("zorbit", modes=("none",), limit=1, delay=benchmark.MAX_WAIT, backoff=benchmark.MAX_WAIT)
+    assert waits == [benchmark.MAX_WAIT]
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
+def test_time_sleep_can_do_the_longest_wait_allowed():
+    # the real time.sleep, woken by a timer: threading.TIMEOUT_MAX, the limit before, raised
+    # OSError at once on Linux, and anything over about 9.2e9 seconds OverflowError everywhere
+    class Woken(Exception):
+        pass
+
+    def wake(*args):
+        raise Woken
+
+    previous = signal.signal(signal.SIGALRM, wake)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.05)
+        with pytest.raises(Woken):
+            time.sleep(benchmark.MAX_WAIT)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.parametrize("backoff, retries, waits", [
+    (20.0, 4, [20.0, 40.0, 80.0, 160.0]),  # each wait twice the one before
+    (30_000.0, 4, [30_000.0, 60_000.0, benchmark.MAX_WAIT, benchmark.MAX_WAIT]),  # but no longer than MAX_WAIT
+    (0.0, 1100, [0.0] * 1100),  # 0 * 2**1024 raised OverflowError, so a run with no backoff crashed
+])
+def test_the_wait_after_a_429_doubles_up_to_the_longest_allowed(backoff, retries, waits, monkeypatch):
+    def rate_limited(record, *args):
+        record.http_status = 429
+        raise RuntimeError("429 Too Many Requests")
+
+    slept = []
+    monkeypatch.setattr(benchmark.time, "sleep", slept.append)
+    main = SimpleNamespace(MODEL="gemini-test", _answer=rate_limited)
+    answer, record, _ = benchmark.ask(main, "a question", "none", (), None, retries, backoff)
+    assert (answer, record.http_status) == ("", 429)
+    assert slept == waits
 
 
 def test_a_limit_runs_only_the_first_questions(results_dir, monkeypatch):

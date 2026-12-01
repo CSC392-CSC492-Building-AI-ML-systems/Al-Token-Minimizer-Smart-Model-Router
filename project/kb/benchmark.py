@@ -49,6 +49,10 @@ from kb.zorbit import cases as zorbit_cases
 RESULTS_DIR = Path(__file__).parent / "results"
 MODES = ("none", "chunks", "whole")
 SYSTEM = "Answer the question using the documentation in the context."
+# The longest wait between calls or after a 429: a day, as long as a daily quota takes to come back,
+# and far below what time.sleep can do. Its limit depends on the platform; on Linux even
+# threading.TIMEOUT_MAX overflows, as time.sleep adds it to the monotonic clock in nanoseconds.
+MAX_WAIT = 24 * 60 * 60
 
 # Question -> keywords, any one of which a correct answer should contain (case doesn't matter)
 ANSWERS = {
@@ -120,7 +124,8 @@ def get_index(docs, strategy=DEFAULT_STRATEGY):
 
 def ask(main, question, mode, whole, index, retries, backoff):
     """Send one question the way POST /ask would and return (answer, record, retrieval ms).
-    Waits and tries again on 429s; any other error is returned as the record's status."""
+    Waits and tries again on 429s, each wait twice the one before up to MAX_WAIT; any other
+    error is returned as the record's status."""
     from compressor.pipeline import Chunk, Prompt
     from kb.retrieve import retrieve
     import db
@@ -138,6 +143,7 @@ def ask(main, question, mode, whole, index, retries, backoff):
     # No system prompt without docs, like /ask without kb: asking Gemini to use
     # documentation that isn't there makes it refuse instead of answering
     prompt = Prompt(question, SYSTEM if context else None, context)
+    wait = backoff
     for attempt in range(retries + 1):
         record = db.RequestRecord(endpoint=f"kb.benchmark/{mode}", model=main.MODEL)
         try:
@@ -145,9 +151,11 @@ def ask(main, question, mode, whole, index, retries, backoff):
         except Exception:
             if record.http_status != 429 or attempt == retries:
                 return "", record, retrieval_ms
-            wait = backoff * 2**attempt
             print(f"    rate limited, waiting {wait:.0f}s")
             time.sleep(wait)
+            # one doubling at a time: backoff * 2**attempt can pass MAX_WAIT, and from a
+            # backoff of 0 it raises OverflowError (int too large) after 1024 retries
+            wait = min(wait * 2, MAX_WAIT)
 
 
 def summarize(results, modes=MODES):
@@ -192,11 +200,12 @@ def report(summary):
 
 def run(docs="fastapi", modes=MODES, limit=None, delay=5.0, retries=4, backoff=20.0):
     # before anything is called: a limit of 0 would run every question, -1 all but the last,
-    # retries -1 ask nothing and crash, and a negative wait fail after a paid call
+    # retries -1 ask nothing and crash, and a wait time.sleep can't do (negative or inf, say) fail
+    # after a paid call, with none of the answers saved
     if limit is not None and limit < 1:
         sys.exit("limit must be positive")
-    if retries < 0 or not delay >= 0 or not backoff >= 0:  # (not >= turns away NaN too)
-        sys.exit("retries, delay and backoff must be nonnegative")
+    if retries < 0 or not 0 <= delay <= MAX_WAIT or not 0 <= backoff <= MAX_WAIT:  # (turns away NaN too)
+        sys.exit(f"retries must be nonnegative, and delay and backoff from 0 to {MAX_WAIT} seconds")
     check_cases(docs)
     out = RESULTS_DIR / f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{docs}"
     out.mkdir(parents=True)
