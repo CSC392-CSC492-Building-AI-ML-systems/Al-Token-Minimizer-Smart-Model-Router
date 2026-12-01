@@ -99,19 +99,31 @@ def strip_fence(text):
 
 
 def find_json(text):
-    """The first JSON value in the text (inside a code block or not), or raises ValueError."""
+    """The JSON value a reply gives, or raises ValueError.
+
+    That's the whole reply or a code block in it, if one is JSON. Otherwise it's the
+    first JSON value in the text that isn't empty: a question can say what's called,
+    e.g. parseConfig({}), and a reply that repeats it would be graded on its {}.
+    """
     inner, _ = strip_fence(text)
-    try:
-        return json.loads(inner)
-    except ValueError:
-        pass
+    for candidate in (inner, *_CODE_BLOCK.findall(text)):
+        try:
+            return json.loads(candidate)
+        except ValueError:
+            pass
     decoder = json.JSONDecoder()
+    empty = []
     for i, char in enumerate(text):
         if char in "[{":
             try:
-                return decoder.raw_decode(text, i)[0]
+                value = decoder.raw_decode(text, i)[0]
             except ValueError:
                 continue
+            if value:
+                return value
+            empty.append(value)
+    if empty:
+        return empty[0]
     raise ValueError("no JSON in the reply")
 
 

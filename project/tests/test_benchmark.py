@@ -457,6 +457,22 @@ def test_check_fixes_accept_correct_answers_in_other_forms():
     assert cases.strip_fence("use `x` and `y`") == ("use `x` and `y`", False)
 
 
+@pytest.mark.parametrize("template", [
+    "`parseConfig({{}})` returns:\n\n```json\n{answer}\n```",
+    "parseConfig({{}}) returns {answer}.",
+    "{answer}\n\nThat's what parseConfig({{}}) returns.",
+])
+def test_json_checks_find_the_answer_next_to_the_call_it_repeats(template):
+    # the question says parseConfig({}), and a reply can repeat it around the answer
+    case = cases.TESTS["js_parse_config"]
+    assert case.check(template.format(answer=case.expected))[0]
+    assert not case.check(template.format(answer='{"url": "http://wrong"}'))[0]
+
+
+def test_find_json_still_finds_an_empty_answer():
+    assert cases.find_json("None of them cost less than $20: []") == []
+
+
 def test_benchmark_default_does_not_persist_answers_or_check_diagnostics(monkeypatch, tmp_path):
     secret = "PRIVATE_RESPONSE_SENTINEL_7829"
     monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: ok_reply(secret))
