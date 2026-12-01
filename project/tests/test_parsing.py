@@ -7,9 +7,11 @@ Run from the project folder:
     uv run --with pytest pytest tests/test_parsing.py -v
 """
 
+import importlib.util
 import json
 import math
 import os
+import sys
 from types import SimpleNamespace
 
 import httpx
@@ -251,6 +253,36 @@ def test_timeout_must_be_at_least_10_seconds(monkeypatch, value):
 def test_timeout_of_10_seconds_is_allowed(monkeypatch):
     monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", "10")
     assert main._timeout_seconds() == 10
+
+
+def _start_main_again(monkeypatch, **env):
+    """Run main.py's startup again, as a module of its own, with these env vars."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    spec = importlib.util.spec_from_file_location("main_started_again", main.__file__)
+    started = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, started)
+    spec.loader.exec_module(started)
+    return started
+
+
+@pytest.mark.parametrize("value", ["", "  "])
+def test_empty_model_stops_startup(monkeypatch, value):
+    # The server used to start, and then every request failed: the SDK refuses
+    # an empty model ("model is required.") before sending anything, so each
+    # one was a 500. A name of only spaces can't be a model either.
+    with pytest.raises(ValueError, match="GEMINI_MODEL is empty"):
+        _start_main_again(monkeypatch, GEMINI_MODEL=value)
+
+
+def test_model_comes_from_env(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    assert main._model() == "gemini-3.5-flash-lite"
+
+
+def test_model_defaults_to_gemini_3_5_flash(monkeypatch):
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    assert main._model() == "gemini-3.5-flash"
 
 
 def test_real_sdk_sends_the_timeout_to_gemini_once_tokens_are_counted(monkeypatch, client):

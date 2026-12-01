@@ -100,7 +100,19 @@ client = genai.Client(
         retry_options=genai.types.HttpRetryOptions(attempts=1, http_status_codes=[0]),
     ),
 )
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
+
+
+def _model():
+    """GEMINI_MODEL from .env, gemini-3.5-flash if it isn't there."""
+    model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
+    # e.g. GEMINI_MODEL= in .env. The server would start, and then the SDK would
+    # refuse every request ("model is required."), each one a 500.
+    if not model.strip():
+        raise ValueError("GEMINI_MODEL is empty, set a model name or leave it out for gemini-3.5-flash")
+    return model
+
+
+MODEL = _model()
 
 
 class _TokenCounter(GeminiTokenCounter):
