@@ -418,6 +418,24 @@ def test_missing_kb_index_fails_and_is_saved(monkeypatch, client):
     assert row["kb_strategy"] == main.DEFAULT_KB_STRATEGY
 
 
+@pytest.mark.parametrize("enabled, cache, expected", [
+    (True, "use", "miss"), (True, "refresh", "refresh"), (True, "off", "off"), (False, "use", "disabled"),
+])
+def test_failure_before_the_cache_lookup_keeps_the_cache_status(monkeypatch, client, enabled, cache, expected):
+    """"disabled" means the server's caches are off, not that the request failed before the lookup."""
+    from response_cache import ResponseCache
+
+    def no_index(question, k, strategy):
+        raise FileNotFoundError("no index")
+
+    monkeypatch.setattr(main, "response_cache", ResponseCache(enabled=enabled))
+    monkeypatch.setattr(main, "retrieve", no_index)
+
+    client.post("/ask", json={"prompt": "hi", "kb": True, "cache": cache})
+
+    assert db.fetch_requests()[0]["cache_status"] == expected
+
+
 def test_kb_strategy_is_part_of_the_cache_identity(monkeypatch, client, fake_retrieve):
     from response_cache import ResponseCache
 

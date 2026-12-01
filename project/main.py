@@ -230,7 +230,12 @@ def _answer(
     start = time.perf_counter()
     record.compression = pipeline.label(stages)
     record.compression_version = pipeline.PIPELINE_VERSION
-    record.cache_status = "off" if cache == "off" else "disabled"
+    # Decided before anything can fail: "disabled" means the server's caches are off
+    use_cache = cache != "off" and (response_cache.enabled or SEMANTIC_CACHE_ENABLED)
+    if use_cache:
+        record.cache_status = "refresh" if cache == "refresh" else "miss"
+    else:
+        record.cache_status = "off" if cache == "off" else "disabled"
     record.soft_output_limit = soft_output_limit
     record.kb_strategy = kb_strategy
     try:
@@ -252,9 +257,7 @@ def _answer(
         # Anything besides the prompt that changes the answer, so the semantic
         # cache only reuses answers made with the same stages and output limit.
         cache_settings = f"{pipeline.fingerprint(stages)}\0{soft_output_limit}"
-        use_cache = cache != "off" and (response_cache.enabled or SEMANTIC_CACHE_ENABLED)
         if use_cache:
-            record.cache_status = "refresh" if cache == "refresh" else "miss"
             cached = response_cache.get(key) if cache == "use" else None
             if cached is not None:
                 _mark_cache_hit(record, "exact")
