@@ -68,13 +68,19 @@ if not api_key:
     raise RuntimeError("GEMINI_API_KEY not set, copy .env.example to .env and add your key")
 
 
+# Once the SDK has counted tokens it sends the timeout to Gemini as well, and
+# Gemini answers a deadline under 10 seconds with a 400, so every reply would fail.
+MIN_TIMEOUT_SECONDS = 10
+
+
 def _timeout_seconds():
     """GEMINI_TIMEOUT_SECONDS from .env: how long one call to Gemini may take before
     it fails as a timeout (504). Without a limit a call on a dead connection, e.g.
     after the computer slept, would wait forever."""
     seconds = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", "120"))
-    if seconds <= 0:
-        raise ValueError("GEMINI_TIMEOUT_SECONDS must be a positive number of seconds")
+    if not MIN_TIMEOUT_SECONDS <= seconds < float("inf"):  # (turns away NaN too)
+        raise ValueError(f"GEMINI_TIMEOUT_SECONDS must be at least {MIN_TIMEOUT_SECONDS} seconds, "
+                         "Gemini refuses a shorter deadline")
     return seconds
 
 

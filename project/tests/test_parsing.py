@@ -8,6 +8,7 @@ Run from the project folder:
 """
 
 import json
+import math
 import os
 from types import SimpleNamespace
 
@@ -195,9 +196,9 @@ def real_body(**overrides):
     return body
 
 
-def fake_gemini_http(monkeypatch, handler):
+def fake_gemini_http(monkeypatch, handler, **http_options):
     http = httpx.Client(transport=httpx.MockTransport(handler))
-    sdk = genai.Client(api_key="fake", http_options=types.HttpOptions(httpx_client=http))
+    sdk = genai.Client(api_key="fake", http_options=types.HttpOptions(httpx_client=http, **http_options))
     monkeypatch.setattr(main, "client", sdk)
 
 
@@ -238,11 +239,36 @@ def test_timeout_defaults_to_2_minutes(monkeypatch):
     assert main._timeout_seconds() == 120
 
 
-@pytest.mark.parametrize("value", ["0", "-5"])
-def test_timeout_must_be_positive(monkeypatch, value):
+@pytest.mark.parametrize("value", ["0", "-5", "9", "nan", "inf"])
+def test_timeout_must_be_at_least_10_seconds(monkeypatch, value):
+    # Gemini answers a shorter deadline with 400 "Minimum allowed deadline is 10s",
+    # and NaN or infinity can't be turned into the SDK's milliseconds
     monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", value)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at least 10"):
         main._timeout_seconds()
+
+
+def test_timeout_of_10_seconds_is_allowed(monkeypatch):
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", "10")
+    assert main._timeout_seconds() == 10
+
+
+def test_real_sdk_sends_the_timeout_to_gemini_once_tokens_are_counted(monkeypatch, client):
+    # Why the timeout has a minimum: after the SDK's first count_tokens call the
+    # reply request carries the deadline too, and Gemini refuses one under 10s.
+    seen = {}
+
+    def handler(request):
+        if request.url.path.endswith(":countTokens"):
+            return httpx.Response(200, json={"totalTokens": 3})
+        seen["deadline"] = request.headers.get("x-server-timeout")
+        return httpx.Response(200, json=real_body())
+
+    fake_gemini_http(monkeypatch, handler, timeout=int(main.GEMINI_TIMEOUT_SECONDS * 1000))  # as main.client has
+    monkeypatch.setattr(main.model_package.tokenizer, "client", main.client)
+    monkeypatch.delattr(main.model_package.tokenizer, "count")
+    assert client.post("/ask", json={"prompt": "hello"}).status_code == 200
+    assert seen["deadline"] == str(math.ceil(main.GEMINI_TIMEOUT_SECONDS))
 
 
 def test_real_sdk_cant_connect(monkeypatch, client):
