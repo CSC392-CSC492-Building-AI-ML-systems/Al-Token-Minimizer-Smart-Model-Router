@@ -8,16 +8,20 @@ so the same questions work for every strategy even though their chunks differ.
     MRR       average of 1 / (position of the first hit), 0 if none in the top k
     tokens    average size of the top k chunks together, what a request would add
 
-Build the indexes first, then run from the project folder:
-    uv run python -m kb.embed --strategy all
+The questions are about the pages in kb/corpus/, so the chunks come from an
+index of those pages only, built for each strategy every run (a few seconds).
+The server's index isn't used: it has the pages added through /kb too, and it
+can be out of date. Run from the project folder:
     uv run python -m kb.evaluate
 """
 
 import argparse
+import tempfile
 
+from kb import load
 from kb.chunk import CHUNKERS
-from kb.load import load_corpus
-from kb.retrieve import load_index, retrieve
+from kb.embed import build_index
+from kb.retrieve import retrieve
 
 # (question, page, phrase). Questions are worded like a user would ask, not
 # copied from the page, so retrieval has to match meaning and not just words.
@@ -62,7 +66,7 @@ CASES = [
 
 def check_cases(cases=CASES):
     """Fail if a phrase isn't on its page, so a typo can't count as a miss."""
-    pages = {page.name: page.text.lower() for page in load_corpus()}
+    pages = {page.name: page.text.lower() for page in load.load_corpus(load.CORPUS_DIR)}
     for question, page, phrase in cases:
         if phrase.lower() not in pages.get(page, ""):
             raise ValueError(f"{phrase!r} is not in {page} (question: {question!r})")
@@ -74,7 +78,10 @@ def is_hit(chunk, page, phrase):
 
 def evaluate(strategy, k=3, cases=CASES):
     """recall@k, MRR, and average tokens in the top k for one strategy, plus the questions it missed."""
-    index = load_index(strategy)
+    # Built each run and not saved: kb_version only tells when the pages change,
+    # so a saved index would hide a change to chunk.py
+    with tempfile.TemporaryDirectory() as folder:
+        index = build_index(strategy, folder, load.CORPUS_DIR)
     found, reciprocal_ranks, tokens, misses = 0, [], [], []
     for question, page, phrase in cases:
         hits = retrieve(question, k=k, index=index)

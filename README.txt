@@ -155,7 +155,9 @@ kb.evaluate has 27 test questions, each labelled with the page and a phrase
 that answers it. On them, semantic found the answer in the top 3 most often
 (74%, vs 70% for token and sliding) with the fewest tokens (about 395 for the
 top 3, vs 530 and 546), which is why it's the default. 27 questions is a small
-set, so a gap of a question or two isn't conclusive.
+set, so a gap of a question or two isn't conclusive. kb.evaluate indexes
+kb/corpus/ afresh each run, so the pages added through /kb don't change these
+numbers.
 
 SOFT OUTPUT LIMIT (CSC-19)
 
