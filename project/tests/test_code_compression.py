@@ -2,6 +2,7 @@
 
 import ast
 import io
+import sys
 import tokenize
 
 import pytest
@@ -110,6 +111,28 @@ def test_python_comment_lines_keep_their_block(source, expected):
     assert contents(compress_code_blocks(fenced(source))) == expected
 
 
+SINCE_3_12 = pytest.mark.skipif(sys.version_info < (3, 12), reason="f-string syntax new in Python 3.12")
+SINCE_3_14 = pytest.mark.skipif(sys.version_info < (3, 14), reason="t-strings are new in Python 3.14")
+
+
+# Python 3.12 and later tokenize the parts of an f-string (PEP 701), and 3.14 those of a t-string
+@pytest.mark.parametrize(("source", "expected"), [
+    ('def label(user):\n    return f"{user.name} <{user.email}>"\n',
+     'def label (user ):\n return f"{user.name} <{user.email}>"\n'),
+    ('def g():\n    return f"""{\n        a\n        +\n        b\n    }"""\n',
+     'def g ():\n return f"""{\n        a\n        +\n        b\n    }"""\n'),
+    ('def g():\n    if a:\n        return f"{x}" \\\n            f"{y}"\n', 'def g ():\n if a :\n  return f"{x}" f"{y}"\n'),
+    ('def g():\n    return f"{a}" "b"\n', 'def g ():\n return f"{a}" "b"\n'),
+    ('def g():\n    return "b" f"{a}"\n', 'def g ():\n return "b" f"{a}"\n'),
+    pytest.param('def g():\n    return f"""{\n        a  # comment\n        + b\n    }"""\n',
+                 'def g ():\n return f"""{\n        a  # comment\n        + b\n    }"""\n', marks=SINCE_3_12),
+    pytest.param('def g():\n    return f"{f"{a}"}"\n', 'def g ():\n return f"{f"{a}"}"\n', marks=SINCE_3_12),
+    pytest.param('def g():\n    return t"{a} {b!r}"\n', 'def g ():\n return t"{a} {b!r}"\n', marks=SINCE_3_14),
+], ids=["fields", "multiline", "continued", "then-plain", "plain-then", "comment", "nested", "template"])
+def test_python_keeps_f_strings_as_written(source, expected):
+    assert contents(compress_code_blocks(fenced(source))) == expected
+
+
 @pytest.mark.parametrize("directive", [
     "# pylint: disable=unused-variable", "# noqa: F841", "# fmt: off",
     "# type: ignore[assignment]", "# isort: skip", "# pyright: strict",
@@ -122,8 +145,16 @@ def test_python_tool_directives_keep_original_indentation_and_lines(directive):
 
 
 @pytest.mark.parametrize(("language", "source"), [
-    ("python", "import inspect\n\ndef example():\n    return 42\nprint(inspect.getsource(example))\n"),
-    ("python", "def example():\n    return 42\nprint(example.__code__.co_firstlineno)\n"),
+    # each would be compacted if it didn't use source reflection
+    ("python", "import inspect\n\ndef example():\n    return 42\n\nif __name__ == '__main__':\n"
+               "    print(inspect.getsource(example))\n"),
+    ("python", "def example():\n    return 42\n\nif __name__ == '__main__':\n"
+               "    print(example.__code__.co_firstlineno)\n"),
+    # the same in f-strings, which Python 3.10 and 3.11 return as one token
+    ("python", "import inspect\n\ndef example():\n    return 42\n\nif __name__ == '__main__':\n"
+               "    print(f'{inspect.getsource(example)}')\n"),
+    ("python", "def example():\n    return 42\n\nif __name__ == '__main__':\n"
+               "    print(f'line {example.__code__.co_firstlineno}')\n"),
     ("js", "function example( ) {\n    return 42;\n}\nconsole.log(example.toString());\n"),
     ("js", "function example( ) {\n    return 42;\n}\nFunction.prototype.toString.call(example);\n"),
 ])

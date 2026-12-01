@@ -30,6 +30,10 @@ _SOURCE_REFLECTION = {"getsource", "getsourcelines", "getframeinfo", "__code__",
 _PYTHON_LAYOUT = {
     token.ENDMARKER, token.INDENT, token.DEDENT, token.NEWLINE, tokenize.NL,
 }
+# Python 3.12 and later tokenize the parts of an f-string (PEP 701), and 3.14
+# those of a t-string. Earlier versions return one STRING token for each.
+_STRING_STARTS = {getattr(token, name) for name in ("FSTRING_START", "TSTRING_START") if hasattr(token, name)}
+_STRING_ENDS = {getattr(token, name) for name in ("FSTRING_END", "TSTRING_END") if hasattr(token, name)}
 # Treat these entire nodes as opaque, including whitespace within literals.
 _JS_OPAQUE = {"string", "template_string", "regex", "comment", "hash_bang_line", "jsx_text"}
 _JS_DELIMITERS = {b"(", b")", b"[", b"]", b"{", b"}", b",", b";", b":"}
@@ -41,6 +45,32 @@ def _python_tokens(source):
 
 def _python_payload(tokens):
     return [(item.type, item.string) for item in tokens if item.type not in _PYTHON_LAYOUT]
+
+
+def _whole_strings(tokens, source):
+    """Replace the tokens of each f-string with one STRING token of its source text.
+
+    That is the token earlier Python versions return, so an f-string is copied
+    as written, like any other string, whichever version runs this.
+    """
+    lines = io.StringIO(source).readlines()
+    result, nested = [], 0
+    for item in tokens:
+        if item.type in _STRING_STARTS:
+            nested += 1
+            if nested == 1:
+                first = item
+        elif item.type in _STRING_ENDS:
+            nested -= 1
+            if not nested:
+                (row, column), (end_row, end_column) = first.start, item.end
+                text = "".join(lines[row - 1:end_row])
+                text = text[column:len(text) - len(lines[end_row - 1]) + end_column]
+                result.append(tokenize.TokenInfo(token.STRING, text, first.start, item.end, first.line))
+                continue
+        if not nested:
+            result.append(item)
+    return result
 
 
 def _join_python(tokens):
@@ -110,17 +140,24 @@ def _compress_python(source):
             (item.type == tokenize.COMMENT and _PYTHON_DIRECTIVE.search(item.string))
             or (item.type == token.NAME and item.string in _SOURCE_REFLECTION)
             for item in original_tokens
+        ) or any(
+            # Python 3.10 and 3.11 return an f-string as one STRING token, so
+            # the names in its replacement fields are only found in the AST.
+            {getattr(node, "id", None), getattr(node, "attr", None), getattr(node, "arg", None)} & _SOURCE_REFLECTION
+            for string in ast.walk(original) if isinstance(string, ast.JoinedStr)
+            for node in ast.walk(string)
         ):
             # Tool directives can depend on line numbers and indentation, which
             # AST equality alone does not capture. Source reflection does too.
             return source
-        candidate = _join_python(original_tokens)
+        tokens = _whole_strings(original_tokens, source)
+        candidate = _join_python(tokens)
         if len(candidate) >= len(source):
             return source
         parsed = ast.parse(candidate, type_comments=True)
         if ast.dump(original) != ast.dump(parsed):
             return source
-        if _python_payload(original_tokens) != _python_payload(_python_tokens(candidate)):
+        if _python_payload(tokens) != _python_payload(_whole_strings(_python_tokens(candidate), candidate)):
             return source
         return candidate
     except (SyntaxError, ValueError, tokenize.TokenError, RecursionError):
