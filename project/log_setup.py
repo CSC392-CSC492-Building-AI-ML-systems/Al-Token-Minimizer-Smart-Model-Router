@@ -14,7 +14,11 @@ Logs go to project/logs/app.log. At midnight the file is renamed to
 app.log.YYYY-MM-DD and a fresh app.log is started, keeping the last 14 days.
 Several processes can log there at once (each uvicorn --workers worker, or a
 benchmark run beside the server): the first to log after midnight renames the
-file and the others move to the new one. logs/ is gitignored.
+file and the others move to the new one. On Windows a file can't be renamed
+while another process is writing to it: if one is at that moment, the line is
+written to the old file instead of being lost, and the next line tries again,
+so lines from after midnight can end up in the day before's file. logs/ is
+gitignored.
 """
 
 import logging
@@ -26,7 +30,7 @@ from pathlib import Path
 
 try:
     import fcntl
-except ImportError:  # Windows, which can't rename a file another process has open anyway
+except ImportError:  # Windows: no lock (see _rollover_lock), and app.log is closed between lines
     fcntl = None
 
 LOG_DIR = Path(__file__).parent / "logs"
@@ -59,7 +63,39 @@ class _SharedLogFile(TimedRotatingFileHandler):
     rotated again (Python 3.10 deleted Friday's file). Python 3.10 moves
     midnight only in doRollover, so a process starting or moving to the new
     app.log that night rotated an hour early or late.
+
+    Windows can't rename a file that any process has open (Python opens files
+    without FILE_SHARE_DELETE), so without fcntl (on Windows) app.log is open
+    only while a line is written to it, and doRollover compares app.log with the
+    file the last line went to. If the rename fails anyway (another process is
+    writing at that moment, or renamed it first), the line goes into app.log as
+    it is, and the next one tries again.
     """
+
+    _file = None  # os.stat of the file it writes to (on Windows that's closed between lines)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if fcntl is None:
+            self._close_until_the_next_line()
+
+    def _open(self):
+        stream = super()._open()
+        self._file = os.fstat(stream.fileno())
+        return stream
+
+    def emit(self, record):
+        super().emit(record)
+        if fcntl is None:
+            try:
+                self._close_until_the_next_line()
+            except Exception:
+                self.handleError(record)
+
+    def _close_until_the_next_line(self):
+        if self.stream is not None:
+            stream, self.stream = self.stream, None
+            stream.close()
 
     def computeRollover(self, currentTime):
         if self.utc:
@@ -79,10 +115,10 @@ class _SharedLogFile(TimedRotatingFileHandler):
 
     def doRollover(self):
         with _rollover_lock(os.path.dirname(self.baseFilename)):
-            if self.stream is not None and _same_file(self.stream, self.baseFilename):
+            if self._file is not None and _same_file(self._file, self.baseFilename):
                 self._rename_for_the_day()
                 return
-            # app.log isn't the file this process has open, so another one has rotated
+            # app.log isn't the file this process writes to, so another one has rotated
             # it: carry on in the new app.log, and rotate that if a process starting
             # now would
             if self.stream is not None:
@@ -106,17 +142,26 @@ class _SharedLogFile(TimedRotatingFileHandler):
             if self.stream is not None:
                 self.stream.close()
                 self.stream = None
-            self.rotate(self.baseFilename, name)
+            try:
+                self.rotate(self.baseFilename, name)
+            except OSError:
+                # (on Windows, another process has it open, or renamed it first) the
+                # line goes into app.log as it is, and the next one tries again
+                self.stream = self._open()
+                return
             if self.backupCount > 0:
                 for old in self.getFilesToDelete():
-                    os.remove(old)
+                    try:
+                        os.remove(old)
+                    except OSError:
+                        pass  # (open in another process, on Windows) deleted at a later midnight
             self.stream = self._open()
         self.rolloverAt = self.computeRollover(now)
 
 
-def _same_file(stream, path):
+def _same_file(stat, path):
     try:
-        return os.path.samestat(os.fstat(stream.fileno()), os.stat(path))
+        return os.path.samestat(stat, os.stat(path))
     except FileNotFoundError:
         return False
 
@@ -124,7 +169,9 @@ def _same_file(stream, path):
 @contextmanager
 def _rollover_lock(folder):
     # two processes past midnight at the same moment would both rename app.log,
-    # and the second rename would replace the day's file with the first one's new one
+    # and the second rename would replace the day's file with the first one's new one.
+    # Windows has no flock, but there the second finds the day's file there already,
+    # or its rename fails, as Windows' os.rename never replaces a file
     fd = None
     if fcntl is not None:
         try:

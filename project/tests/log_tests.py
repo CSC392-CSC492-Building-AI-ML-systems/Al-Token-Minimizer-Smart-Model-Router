@@ -18,6 +18,7 @@ import functools
 import importlib.util
 import logging
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -30,6 +31,7 @@ from log_setup import DAYS_TO_KEEP, log_message, setup_logging
 
 DAY = 24 * 60 * 60
 OTHER_HANDLERS_PY = os.environ.get("LOGGING_HANDLERS_PY")
+REAL_RENAME, REAL_REMOVE = os.rename, os.remove
 
 
 class TestLogToFile(unittest.TestCase):
@@ -157,6 +159,24 @@ class TestSeveralProcesses(unittest.TestCase):
                 self.assertEqual(sorted(messages(Path(tmp) / "app.log")), ["today from a", "today from b"])
             finally:
                 go_on.set()
+                close_handlers(a, b)
+
+    def test_a_rename_that_fails_is_tried_again_at_the_next_line(self):
+        # the line goes into app.log as it is, rather than being lost
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = file_handlers_of_two_processes(tmp)
+            try:
+                log(a, "yesterday from a")
+                a.rolloverAt = b.rolloverAt = int(time.time()) - 1
+                with mock.patch("os.rename", side_effect=PermissionError(13, "Permission denied")):
+                    log(a, "today from a")
+                log(a, "more from a")
+                log(b, "today from b")
+
+                (archive,) = Path(tmp).glob("app.log.*")
+                self.assertEqual(messages(archive), ["yesterday from a", "today from a"])
+                self.assertEqual(messages(Path(tmp) / "app.log"), ["more from a", "today from b"])
+            finally:
                 close_handlers(a, b)
 
 
@@ -375,6 +395,219 @@ class TestClockChanges(unittest.TestCase):
         return {path.name: messages(path) for path in sorted(self.folder.iterdir())}
 
 
+class TestSeveralProcessesOnWindows(unittest.TestCase):
+    # Windows has no fcntl, so no lock either. It can't rename or delete a file that's
+    # open (Python opens files without FILE_SHARE_DELETE), and its os.rename never
+    # replaces a file. These tests follow those rules on any system: log_setup has no
+    # fcntl, and os.rename and os.remove refuse a file a handler or the test has open.
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.handlers, self.open_elsewhere, self.errors = [], [], []
+        # (the module _SharedLogFile comes from, which isn't log_setup with LOGGING_HANDLERS_PY set)
+        module = sys.modules[log_setup._SharedLogFile.__module__]
+        for patch in (
+            mock.patch.object(module, "fcntl", None),
+            mock.patch("os.rename", self.rename),
+            mock.patch("os.remove", self.remove),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.yesterday = noon(1)
+        self.yesterdays_file = "app.log." + time.strftime("%Y-%m-%d", time.localtime(self.yesterday))
+
+    def test_the_first_one_past_midnight_renames_the_file(self):
+        # Three processes that logged yesterday. When each kept app.log open, the renames
+        # failed and the lines were lost until the last of them logged.
+        a, b, c = self.processes(3)
+        self.log_before_midnight((a, "a0"), (b, "b0"), (c, "c0"))
+        lines = [(a, "a1"), (a, "a2"), (b, "b1"), (a, "a3"), (b, "b2"), (c, "c1"), (a, "a4"), (b, "b3")]
+        for handler, message in lines:
+            log(handler, message)
+
+        yesterdays_lines = ["yesterday", "a0", "b0", "c0"]
+        self.assertEqual(self.files(), {"app.log": [m for _, m in lines], self.yesterdays_file: yesterdays_lines})
+        self.assertEqual(self.errors, [])
+        for handler in (a, b, c):
+            self.assertGreater(handler.rolloverAt, time.time())  # rotates again next midnight
+            handler.rolloverAt = int(time.time()) - 1  # which has passed now
+        log(c, "c2")  # the first of them to log renames app.log again
+        log(a, "a5")
+        log(b, "b4")
+
+        self.assertEqual(
+            self.files(),
+            {
+                "app.log": ["c2", "a5", "b4"],
+                "app.log." + time.strftime("%Y-%m-%d"): [m for _, m in lines],
+                self.yesterdays_file: yesterdays_lines,
+            },
+        )
+        self.assertEqual(self.errors, [])
+
+    def test_one_that_stays_idle_doesnt_stop_the_others(self):
+        # c is an idle uvicorn worker, say, or a server left idle while a benchmark runs
+        # beside it. When it kept app.log open, the others' lines were lost until it logged.
+        a, b, c = self.processes(3)
+        self.log_before_midnight((a, "a0"), (b, "b0"), (c, "c0"))
+        lines = [(a, "a1"), (a, "a2"), (b, "b1"), (a, "a3"), (b, "b2")]
+        for handler, message in lines:
+            log(handler, message)
+
+        self.assertEqual(
+            self.files(), {"app.log": [m for _, m in lines], self.yesterdays_file: ["yesterday", "a0", "b0", "c0"]}
+        )
+        log(c, "c at last")  # moves to the new app.log
+        self.assertEqual(messages(self.folder / "app.log"), [m for _, m in lines] + ["c at last"])
+        self.assertEqual(self.errors, [])
+        self.assertGreater(c.rolloverAt, time.time())
+
+    def test_one_that_hasnt_logged_yet_doesnt_stop_the_others(self):
+        # b has set up logging (it imported main, say) but logged nothing yet. When it
+        # kept app.log open from the start, a's lines were lost until b logged.
+        a, b = self.processes(2)
+        self.log_before_midnight((a, "a0"))
+        log(a, "a1")
+
+        self.assertEqual(self.files(), {"app.log": ["a1"], self.yesterdays_file: ["yesterday", "a0"]})
+        log(b, "b at last")  # moves to the new app.log
+        self.assertEqual(messages(self.folder / "app.log"), ["a1", "b at last"])
+        self.assertEqual(self.errors, [])
+
+    def test_a_rename_refused_is_tried_again_at_the_next_line(self):
+        # app.log is open elsewhere just after midnight (another process writing a line,
+        # say), so the line goes into it, and so into yesterday's file
+        a, b = self.processes(2)
+        with open(self.folder / "app.log", encoding="utf-8") as elsewhere:
+            self.open_elsewhere.append(elsewhere)
+            log(a, "while it's open")
+            self.open_elsewhere.remove(elsewhere)
+        self.assertEqual(self.files(), {"app.log": ["yesterday", "while it's open"]})
+        log(a, "after")
+        log(b, "from b")
+
+        self.assertEqual(
+            self.files(), {"app.log": ["after", "from b"], self.yesterdays_file: ["yesterday", "while it's open"]}
+        )
+        self.assertEqual(self.errors, [])
+        for handler in (a, b):
+            self.assertGreater(handler.rolloverAt, time.time())
+
+    def test_another_renames_it_after_one_was_refused(self):
+        # b goes by the file it wrote to last, not by app.log having been written to
+        # after midnight
+        a, b = self.processes(2)
+        with open(self.folder / "app.log", encoding="utf-8") as elsewhere:
+            self.open_elsewhere.append(elsewhere)
+            log(a, "while it's open")
+            self.open_elsewhere.remove(elsewhere)
+        log(b, "from b")
+        log(a, "from a")
+
+        self.assertEqual(
+            self.files(), {"app.log": ["from b", "from a"], self.yesterdays_file: ["yesterday", "while it's open"]}
+        )
+        self.assertEqual(self.errors, [])
+
+    def test_two_renaming_at_once_keep_yesterdays_file(self):
+        # There's no lock: b renames app.log and writes to a new one just as a renames
+        # app.log too, which Windows refuses as yesterday's file is there now
+        a, b = self.processes(2)
+
+        def b_gets_there_first(source, dest):
+            log(b, "today from b")
+            os.rename(source, dest)
+
+        a.rotator = b_gets_there_first
+        log(a, "today from a")
+        log(a, "more from a")
+
+        self.assertEqual(
+            self.files(),
+            {"app.log": ["today from b", "today from a", "more from a"], self.yesterdays_file: ["yesterday"]},
+        )
+        self.assertEqual(self.errors, [])
+        for handler in (a, b):
+            self.assertGreater(handler.rolloverAt, time.time())
+
+    def test_the_oldest_file_is_deleted(self):
+        (a,) = self.processes(1)
+        oldest, *others = self.files_from_before(DAYS_TO_KEEP)  # one too many with yesterday's
+        log(a, "today")
+
+        self.assertEqual(sorted(self.folder.glob("app.log.*")), others + [self.folder / self.yesterdays_file])
+        self.assertEqual(messages(self.folder / "app.log"), ["today"])
+        self.assertEqual(self.errors, [])
+
+    def test_an_old_file_that_is_open_is_deleted_at_a_later_midnight(self):
+        # someone is reading the oldest file, so Windows won't delete it
+        (a,) = self.processes(1)
+        oldest, *_ = self.files_from_before(DAYS_TO_KEEP)
+        with open(oldest, encoding="utf-8") as reading:
+            self.open_elsewhere.append(reading)
+            log(a, "today")
+            self.open_elsewhere.remove(reading)
+        self.assertEqual(self.files().get("app.log"), ["today"])
+        self.assertTrue(oldest.exists())
+        a.rolloverAt = int(time.time()) - 1  # the next midnight
+        log(a, "tomorrow")
+
+        self.assertFalse(oldest.exists())
+        self.assertEqual(len(list(self.folder.glob("app.log.*"))), DAYS_TO_KEEP)
+        self.assertEqual(self.errors, [])
+
+    def processes(self, count):
+        """count processes' file handlers, started on an app.log last written yesterday."""
+        app_log = self.folder / "app.log"
+        day = time.strftime("%Y-%m-%d", time.localtime(self.yesterday))
+        app_log.write_text(f"{day} 12:00:00 INFO app: yesterday\n", encoding="utf-8")
+        os.utime(app_log, (self.yesterday, self.yesterday))
+        handlers = file_handlers_of_processes(self.folder, count)
+        self.addCleanup(close_handlers, *handlers)
+        for handler in handlers:
+            handler.handleError = lambda record: self.errors.append((record.getMessage(), sys.exc_info()[1]))
+        self.handlers += handlers
+        return handlers
+
+    def log_before_midnight(self, *lines):
+        """Log those (handler, message) lines as if it were still yesterday."""
+        for handler, message in lines:
+            midnight, handler.rolloverAt = handler.rolloverAt, int(time.time()) + DAY
+            log(handler, message)
+            handler.rolloverAt = midnight
+        os.utime(self.folder / "app.log", (self.yesterday, self.yesterday))
+
+    def files_from_before(self, days):
+        """Files from that many days before yesterday, oldest first."""
+        paths = []
+        for days_ago in range(days + 1, 1, -1):
+            paths.append(self.folder / ("app.log." + time.strftime("%Y-%m-%d", time.localtime(noon(days_ago)))))
+            paths[-1].write_text(f"2026-01-01 12:00:00 INFO app: {days_ago} days ago\n", encoding="utf-8")
+        return paths
+
+    def rename(self, source, dest):
+        self.refuse_if_open(source)
+        if os.path.exists(dest):
+            raise FileExistsError(17, "[WinError 183] Cannot create a file when that file already exists", source)
+        REAL_RENAME(source, dest)
+
+    def remove(self, path):
+        self.refuse_if_open(path)
+        REAL_REMOVE(path)
+
+    def refuse_if_open(self, path):
+        streams = [h.stream for h in self.handlers if h.stream is not None] + self.open_elsewhere
+        if any(os.path.samestat(os.fstat(stream.fileno()), os.stat(path)) for stream in streams):
+            raise PermissionError(
+                13, "[WinError 32] The process cannot access the file because it is being used by another process", path
+            )
+
+    def files(self):
+        return {path.name: messages(path) for path in sorted(self.folder.iterdir())}
+
+
 class OnOtherHandlers:
     """Runs a test class's tests with log_setup._SharedLogFile built on the
     TimedRotatingFileHandler of the handlers.py that LOGGING_HANDLERS_PY names, as
@@ -397,6 +630,11 @@ class TestClockChangesOnOtherHandlers(OnOtherHandlers, TestClockChanges):
     pass
 
 
+@unittest.skipUnless(OTHER_HANDLERS_PY, "LOGGING_HANDLERS_PY isn't set")
+class TestSeveralProcessesOnWindowsOnOtherHandlers(OnOtherHandlers, TestSeveralProcessesOnWindows):
+    pass
+
+
 @functools.lru_cache(maxsize=None)
 def shared_log_file_on(handlers_py):
     """log_setup._SharedLogFile, built on the TimedRotatingFileHandler in handlers_py."""
@@ -408,15 +646,21 @@ def shared_log_file_on(handlers_py):
 def load_module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
 
 def file_handlers_of_two_processes(log_dir):
     """The file handlers setup_logging() gives two processes logging to log_dir."""
+    return file_handlers_of_processes(log_dir, 2)
+
+
+def file_handlers_of_processes(log_dir, count):
+    """The file handlers setup_logging() gives count processes logging to log_dir."""
     root = logging.getLogger()
     handlers = []
-    for _ in range(2):
+    for _ in range(count):
         log_file = setup_logging(log_dir=log_dir)
         # the one writing to log_file, not the file handler pytest keeps on the root logger
         handler = next(h for h in root.handlers if getattr(h, "baseFilename", None) == os.path.abspath(log_file))
