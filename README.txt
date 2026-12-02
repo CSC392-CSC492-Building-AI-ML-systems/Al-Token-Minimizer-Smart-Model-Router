@@ -110,7 +110,11 @@ Code compression recognizes python/py/javascript/js fences using backticks or
 tildes. It preserves prose, comments, docstrings, strings, regexes, and template
 literals. Python uses ast/tokenize; JavaScript uses Tree-sitter. A rewrite must
 be shorter and preserve the parsed structure and literal tokens. Unknown
-languages, invalid/incomplete code, and blocks over 256 KB pass through unchanged.
+languages, invalid/incomplete code, blocks over 256 KB, and JavaScript that
+Tree-sitter can't parse in time pass through unchanged. The user text gets
+0.5 s of JavaScript parsing in all, and so does each knowledge-base chunk: some
+invalid code would take Tree-sitter minutes, and other requests wait while it
+parses.
 Python is checked by compiling it (nothing is run), JavaScript only by
 Tree-sitter's grammar: errors that only an engine reports, such as await outside
 an async function, are not detected, and such code is compacted.

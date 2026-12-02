@@ -2,8 +2,11 @@
 
 import ast
 import io
+import subprocess
 import sys
+import time
 import tokenize
+from pathlib import Path
 
 import pytest
 from tree_sitter import Language, Parser
@@ -285,6 +288,91 @@ def test_javascript_errors_only_an_engine_reports_are_compacted(source):
     compressed = contents(compress_code_blocks(fenced(source, "js")))
     assert len(compressed) < len(source)
     assert javascript_tree(compressed) == javascript_tree(source)
+
+
+# Tree-sitter's error recovery is slow on some invalid code: unbounded, this
+# 80 KB block took about 7 s to parse, and 250 KB of it 80 s
+SLOW_JAVASCRIPT = fenced("x = " + "#@%" * 27_000 + "\n", "js")
+VALID_JAVASCRIPT = fenced("function f( ) {\n    return 42;\n}\n", "js")
+
+
+def test_javascript_that_parses_too_slowly_passes_through():
+    start = time.perf_counter()
+    result = compress_code_blocks(SLOW_JAVASCRIPT)
+    seconds = time.perf_counter() - start
+    assert result == SLOW_JAVASCRIPT
+    assert seconds < 3
+
+
+def test_javascript_blocks_of_a_prompt_share_the_parse_time():
+    # The first slow block uses up the time, so the blocks after it aren't parsed
+    prompt = VALID_JAVASCRIPT + SLOW_JAVASCRIPT * 3 + VALID_JAVASCRIPT
+    expected = compress_code_blocks(VALID_JAVASCRIPT) + SLOW_JAVASCRIPT * 3 + VALID_JAVASCRIPT
+    start = time.perf_counter()
+    result = compress_code_blocks(prompt)
+    seconds = time.perf_counter() - start
+    assert result == expected
+    assert seconds < 3
+
+
+def test_javascript_after_quickly_rejected_code_is_still_compacted():
+    broken = fenced("function broken( {\n", "js")
+    assert compress_code_blocks(broken * 3 + VALID_JAVASCRIPT) == broken * 3 + compress_code_blocks(VALID_JAVASCRIPT)
+
+
+def test_valid_javascript_up_to_the_size_cap_is_still_compacted():
+    source = ("function total( items ) {\n    let sum = 0;\n    for (const item of items) {\n        sum += item;\n"
+              "    }\n    return sum;\n}\n") * 2000
+    assert 200_000 < len(source.encode()) < 256_000
+    compressed = contents(compress_code_blocks(fenced(source, "js")))
+    assert len(compressed) < len(source)
+    assert javascript_tree(compressed) == javascript_tree(source)
+
+
+def test_python_after_javascript_that_used_up_the_parse_time_is_still_compacted():
+    python = fenced("def f():\n\n    return 42\n")
+    assert compress_code_blocks(python) != python
+    assert compress_code_blocks(SLOW_JAVASCRIPT + python) == SLOW_JAVASCRIPT + compress_code_blocks(python)
+
+
+def test_javascript_after_python_slower_than_the_parse_time_is_still_compacted(monkeypatch):
+    # Compacting this Python takes longer than all the parse time, which only
+    # parsing JavaScript uses up
+    monkeypatch.setattr("compressor.code._JS_PARSE_SECONDS", 0.05)
+    python = fenced("".join(f"def f{number}():\n\n    return {number}\n\n\n" for number in range(2000)))
+    compacted = compress_code_blocks(VALID_JAVASCRIPT)
+    assert compacted != VALID_JAVASCRIPT
+    assert compress_code_blocks(python + VALID_JAVASCRIPT) == compress_code_blocks(python) + compacted
+
+
+PROJECT = Path(__file__).resolve().parents[1]
+
+
+def run_python(option, script, stdin):
+    """Run script with the warning option -W option in an interpreter of its own.
+
+    pytest saves and restores the warning filters around each test, so only
+    there are the filters compressor.code sets when imported in effect.
+    """
+    return subprocess.run([sys.executable, "-W", option, "-c", script], input=stdin, cwd=PROJECT,
+                          capture_output=True, text=True, timeout=120)
+
+
+def test_javascript_parse_time_limit_warns_nothing():
+    # Setting a parser's timeout_micros is deprecated in py-tree-sitter 0.25 and warns
+    script = (
+        "import sys\n"
+        "from compressor.code import compress_code_blocks\n"
+        "prompt = sys.stdin.read()\n"
+        "print(compress_code_blocks(prompt) != prompt)\n"
+        "from tree_sitter import Parser\n"
+        "try:\n"
+        "    Parser().timeout_micros = 1\n"  # the same warning from other code still shows
+        "except DeprecationWarning as warning:\n"
+        "    print(warning)\n"
+    )
+    result = run_python("error::DeprecationWarning", script, VALID_JAVASCRIPT)
+    assert (result.returncode, result.stdout, result.stderr) == (0, "True\nUse the progress_callback in parse()\n", "")
 
 
 def test_multiple_fences_only_change_supported_bodies():

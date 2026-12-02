@@ -11,8 +11,10 @@ results (for example JavaScript Function.toString()).
 import ast
 import io
 import re
+import time
 import token
 import tokenize
+import warnings
 
 from tree_sitter import Language, Parser
 import tree_sitter_javascript
@@ -20,6 +22,11 @@ import tree_sitter_javascript
 
 _JAVASCRIPT = Language(tree_sitter_javascript.language())
 _MAX_CODE_BYTES = 256_000
+# Tree-sitter holds the GIL while it parses, so no other request runs, and on
+# some invalid code under the size cap its error recovery takes minutes. All
+# the JavaScript of one text gets this many seconds of parsing; valid code at
+# the size cap takes under 0.1 s.
+_JS_PARSE_SECONDS = 0.5
 _OPEN_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)$")
 _LINES = re.compile(r"[^\r\n]*(?:\r\n|\r|\n|$)")
 _PYTHON_DIRECTIVE = re.compile(
@@ -212,11 +219,43 @@ def _js_gap(gap, previous, following):
     return b" "
 
 
-def _compress_javascript(source):
+# Parser.timeout_micros is deprecated in py-tree-sitter 0.25 and warns each
+# time it's set, but its replacement, parse()'s progress_callback, is ignored
+# for bytes and crashes 0.25.2 with a read callback. Ignored once here, as
+# warnings.catch_warnings isn't thread-safe.
+warnings.filterwarnings(
+    "ignore", message=r"Use the progress_callback in parse\(\)", category=DeprecationWarning,
+    module=re.escape(__name__) + r"\Z",
+)
+
+
+class _ParseTime:
+    """The time Tree-sitter may still spend parsing the JavaScript of a text."""
+
+    def __init__(self, seconds):
+        self.left = seconds
+
+    def parse(self, data):
+        """Parse data, or raise ValueError if that takes longer than the time left."""
+        micros = int(self.left * 1_000_000)
+        if micros <= 0:  # a timeout of 0 means none
+            raise ValueError("no JavaScript parse time left")
+        # Parser instances are local because requests may run concurrently.
+        parser = Parser(_JAVASCRIPT)
+        parser.timeout_micros = micros
+        start = time.perf_counter()
+        try:
+            tree = parser.parse(data)
+        finally:
+            self.left -= time.perf_counter() - start
+        if tree is None:  # what the binding documents for a timeout, though 0.25.2 raises ValueError
+            raise ValueError("JavaScript parse timed out")
+        return tree
+
+
+def _compress_javascript(source, parse_time):
     data = source.encode("utf-8")
-    # Parser instances are local because requests may run concurrently.
-    parser = Parser(_JAVASCRIPT)
-    original = parser.parse(data)
+    original = parse_time.parse(data)
     if original.root_node.has_error:
         return source
     signature, atoms = _js_parts(original.root_node, data)
@@ -243,24 +282,25 @@ def _compress_javascript(source):
     candidate = b"".join(parts)
     if len(candidate) >= len(data):
         return source
-    reparsed = parser.parse(candidate)
+    reparsed = parse_time.parse(candidate)
     if reparsed.root_node.has_error:
         return source
     new_signature, _ = _js_parts(reparsed.root_node, candidate)
     return candidate.decode("utf-8") if signature == new_signature else source
 
 
-def _compress_block(source, language):
+def _compress_block(source, language, parse_time):
     try:
         if len(source.encode("utf-8")) > _MAX_CODE_BYTES:
             return source
         if language in {"python", "py"}:
             return _compress_python(source)
         if language in {"javascript", "js"}:
-            return _compress_javascript(source)
+            return _compress_javascript(source, parse_time)
     except (UnicodeError, RecursionError, MemoryError, ValueError):
         # Prompt snippets may be incomplete, malformed, or too deeply nested
-        # (Python's parser raises MemoryError when nesting overflows its stack).
+        # (Python's parser raises MemoryError when nesting overflows its stack),
+        # or take Tree-sitter longer to parse than the time left (ValueError).
         # Compression must not prevent the model from receiving those snippets.
         pass
     return source
@@ -270,7 +310,7 @@ def _has_line(code, pattern):
     return any(pattern.fullmatch(line.rstrip("\r\n")) for line in _LINES.findall(code))
 
 
-def _compress_fenced(lines, indent, language, closing):
+def _compress_fenced(lines, indent, language, closing, parse_time):
     """Compress a fence's content lines as CommonMark reads them.
 
     CommonMark removes the opening fence's indentation from each content line,
@@ -289,7 +329,7 @@ def _compress_fenced(lines, indent, language, closing):
     source = "".join(line[indent:] if line.startswith(prefix) else line.lstrip(" ") for line in lines)
     if _has_line(source, closing):
         return original
-    compressed = _compress_block(source, language)
+    compressed = _compress_block(source, language, parse_time)
     if compressed == source or _has_line(compressed, closing):
         return original
     return "".join(prefix + line if line.strip("\r\n") else line for line in _LINES.findall(compressed))
@@ -303,13 +343,16 @@ def compress_code_blocks(text: str) -> str:
     indented less than its fence, code with a line that could close its fence
     before or after compressing, and blocks over 256 KB pass through
     unchanged. Python is invalid if it doesn't compile, JavaScript only if
-    Tree-sitter can't parse it. No user-provided code is executed.
+    Tree-sitter can't parse it. All the JavaScript blocks of text share 0.5 s
+    of parsing, and one that doesn't parse in the time left also passes
+    through. No user-provided code is executed.
     """
     # Markdown line boundaries are CR/LF. str.splitlines also splits characters
     # such as vertical tabs that may occur inside a source string literal.
     lines = [line for line in _LINES.findall(text) if line]
     output = []
     index = 0
+    parse_time = _ParseTime(_JS_PARSE_SECONDS)
     while index < len(lines):
         opening = _OPEN_FENCE.fullmatch(lines[index].rstrip("\r\n"))
         if opening is None or (opening[1][0] == "`" and "`" in opening[2]):
@@ -326,6 +369,7 @@ def compress_code_blocks(text: str) -> str:
             break
         language = info.strip().split(maxsplit=1)[0].lower() if info.strip() else ""
         indent = len(lines[index]) - len(lines[index].lstrip(" "))
-        output.extend((lines[index], _compress_fenced(lines[index + 1:end], indent, language, closing), lines[end]))
+        output.extend((lines[index], _compress_fenced(lines[index + 1:end], indent, language, closing, parse_time),
+                       lines[end]))
         index = end + 1
     return "".join(output)
