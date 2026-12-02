@@ -994,9 +994,10 @@ def test_distance_threshold_comes_from_env(monkeypatch):
 
 
 def test_distance_threshold_defaults_to_0_04(monkeypatch):
-    # cache.evaluate's closest look-alike pair is 0.044 apart with bge-small
-    # ("Convert 72°F to Celsius." and "Convert 72°C to Fahrenheit."): 0.1 gave
-    # 8 wrong hits out of 20, README's optional vs required example among them
+    # With bge-small, cache.evaluate's look-alikes under 0.04 are opposites no
+    # check catches ("Is FastAPI faster than Flask?" and "... slower than
+    # Flask?", 0.013); 0.06 adds Python vs JavaScript (0.045), and 0.1 gave 11
+    # wrong hits out of 39, README's optional vs required example among them
     monkeypatch.delenv("SEMANTIC_CACHE_DISTANCE_THRESHOLD", raising=False)
     assert semantic._distance_threshold() == 0.04
 

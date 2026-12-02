@@ -10,10 +10,11 @@ reusing the cached answer for the new question would be correct:
 
 Questions are embedded with the cache's own model and compared by cosine
 distance, as Redis does, so this needs the embedding model but not Redis or
-Gemini. A case is a hit when the distance is at or under the threshold. Like
-the cache, two questions with other operators, or with a number and other
-words, never hit: their distance shows as inf (null in --json, as JSON has no
-infinity).
+Gemini. A case is a hit when the distance is at or under the threshold. Two
+questions the cache turns away whatever their distance (other code, operators
+or negations, other words around a number, two words swapped, a word with a
+negative prefix) never hit: their distance shows as inf (null in --json, as
+JSON has no infinity).
 
     hit rate        share of "should hit" cases that hit (higher saves more)
     false hit rate  share of "should not hit" cases that hit (each one returns
@@ -79,6 +80,34 @@ SHOULD_NOT_HIT = [
     ("How do I add an item to a Python dictionary?", "How do I remove an item from a Python dictionary?"),
     ("How do I run a FastAPI app locally?", "How do I deploy a FastAPI app to production?"),
     ("Is Python dynamically typed?", "Is Java dynamically typed?"),
+    # bge-small puts each pair below under 0.04, closer than most rewordings.
+    # The cache's checks tell these apart. A negation:
+    ("How do I check if a list is empty?", "How do I check if a list is not empty?"),
+    ("How do I check if a key exists in a dict?", "How do I check if a key doesn't exist in a dict?"),
+    ("How do I check if a value is null?", "How do I check if a value is not null?"),
+    # Other words around a number, in digits or in words:
+    ("Should the limit be at least 10?", "Should the limit be at most 10?"),
+    ("Should the timeout be greater than 0?", "Should the timeout be less than 0?"),
+    ("Should a password have at least eight characters?", "Should a password have at most eight characters?"),
+    ("Should I retry a failed request more than three times?",
+     "Should I retry a failed request fewer than three times?"),
+    # Other arithmetic words:
+    ("Simplify x plus x. Reply with only the result.", "Simplify x times x. Reply with only the result."),
+    ("What is (x plus y) times z?", "What is x plus y times z?"),
+    # Two words swapped:
+    ("How do I convert a dict to a JSON string?", "How do I convert a JSON string to a dict?"),
+    ("Is Python faster than Java?", "Is Java faster than Python?"),
+    ("How do I copy files from my laptop to a server?", "How do I copy files from a server to my laptop?"),
+    # A word with a negative prefix:
+    ("Is FastAPI thread safe?", "Is FastAPI thread unsafe?"),
+    ("Is it possible to cancel a running asyncio task?", "Is it impossible to cancel a running asyncio task?"),
+    ("Is this regex valid?", "Is this regex invalid?"),
+    # No check tells these apart: a word swapped for its opposite with no shared root.
+    ("Is it true that Python is compiled?", "Is it false that Python is compiled?"),
+    ("Are Python lists and tuples the same?", "Are Python lists and tuples different?"),
+    ("Is FastAPI faster than Flask?", "Is FastAPI slower than Flask?"),
+    ("Is it safe to share a requests Session between threads?",
+     "Is it dangerous to share a requests Session between threads?"),
 ]
 
 SWEEP = (0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.15, 0.20, 0.25, 0.30)
@@ -94,17 +123,20 @@ def cosine_distance(a, b):
 def distances(embed_many, cases):
     """The distance between the two questions of every case, in order.
     Questions are normalized the way the cache does before embedding, and two
-    that differ where the cache needs the same text (code, operators, all of
-    a text with more than one line or a number) are inf apart."""
-    from cache.semantic import _exact, _question
+    the cache turns away whatever their distance, as their scopes differ or
+    one may ask the opposite of the other, are inf apart."""
+    from cache.semantic import _opposite, _question, _scope
     from compressor.pipeline import Prompt
 
-    texts = [_question(Prompt(text)) for pair in cases for text in pair]
-    vectors = embed_many(texts)
-    return [
-        cosine_distance(vectors[2 * i], vectors[2 * i + 1]) if _exact(a) == _exact(b) else math.inf
-        for i, (a, b) in enumerate(cases)
-    ]
+    questions = [_question(Prompt(text)) for pair in cases for text in pair]
+    vectors = embed_many(questions)
+    result = []
+    for i, (a, b) in enumerate(cases):
+        if _scope(Prompt(a), "") != _scope(Prompt(b), "") or _opposite(questions[2 * i], questions[2 * i + 1]):
+            result.append(math.inf)
+        else:
+            result.append(cosine_distance(vectors[2 * i], vectors[2 * i + 1]))
+    return result
 
 
 def score(hit_distances, miss_distances, threshold):
@@ -180,18 +212,22 @@ def _print(result):
             print(f"{row['threshold']:>9.2f}  {row['hit_rate']:>8.0%}  {row['false_hit_rate']:>14.0%}")
 
 
-if __name__ == "__main__":
-    from dotenv import load_dotenv
-
-    load_dotenv()  # SEMANTIC_CACHE_DISTANCE_THRESHOLD and HF_HUB_OFFLINE from .env
+def cli(argv=None):
     from cache.semantic import _distance_threshold, _get_vectorizer
 
     parser = argparse.ArgumentParser(description="Score the semantic cache on reworded and look-alike questions.")
     parser.add_argument("--threshold", type=_threshold, help="distance for a hit, 0 to 2 (default: the configured one)")
     parser.add_argument("--sweep", action="store_true", help="also score a range of thresholds")
     parser.add_argument("--json", action="store_true", help="print the result as JSON")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     threshold = _distance_threshold() if args.threshold is None else args.threshold
     result = evaluate(_get_vectorizer().embed_many, threshold, SWEEP if args.sweep else ())
     print(json.dumps(result, indent=2, allow_nan=False)) if args.json else _print(result)
+
+
+if __name__ == "__main__":
+    from dotenv import load_dotenv
+
+    load_dotenv()  # SEMANTIC_CACHE_DISTANCE_THRESHOLD and HF_HUB_OFFLINE from .env
+    cli()

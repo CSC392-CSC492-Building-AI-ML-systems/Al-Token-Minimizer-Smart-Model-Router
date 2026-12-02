@@ -3,14 +3,15 @@
 import argparse
 import json
 import math
+from types import SimpleNamespace
 
 import pytest
 
-from cache import evaluate
+from cache import evaluate, semantic
 
 
-def test_cases_are_balanced_and_unique():
-    assert len(evaluate.SHOULD_HIT) == len(evaluate.SHOULD_NOT_HIT) >= 20
+def test_there_are_20_or_more_cases_of_each_and_all_are_unique():
+    assert len(evaluate.SHOULD_HIT) >= 20 and len(evaluate.SHOULD_NOT_HIT) >= 20
     pairs = evaluate.SHOULD_HIT + evaluate.SHOULD_NOT_HIT
     assert len(set(pairs)) == len(pairs)
     for cached, new in pairs:
@@ -42,7 +43,7 @@ def test_distances_normalize_whitespace_like_the_cache():
     assert seen == ["How do I reset it?", "reset"]
 
 
-def test_questions_with_a_number_or_other_operators_never_hit_like_in_the_cache():
+def test_questions_the_cache_turns_away_never_hit_like_in_the_cache():
     def embed_many(texts):
         return [[1.0, 0.0] for _ in texts]  # all the same meaning
 
@@ -51,8 +52,12 @@ def test_questions_with_a_number_or_other_operators_never_hit_like_in_the_cache(
         ("What is 17 + 25?", "What's 17 + 25?"),  # a number: only the same words hit
         ("What is x + y?", "What is x * y?"),
         ("What is x + y?", "What's x + y?"),
+        ("Is the list empty?", "Is the list not empty?"),
+        ("Is Python faster than Java?", "Is Java faster than Python?"),
+        ("Is FastAPI thread safe?", "Is FastAPI thread unsafe?"),
+        ("In Python, how do I reverse a list?", "How do I reverse a list in Python?"),
     ]
-    assert evaluate.distances(embed_many, cases) == [math.inf, math.inf, math.inf, 0]
+    assert evaluate.distances(embed_many, cases) == [math.inf, math.inf, math.inf, 0, math.inf, math.inf, math.inf, 0]
 
 
 def test_evaluate_lists_misses_and_wrong_hits(monkeypatch):
@@ -94,3 +99,29 @@ def test_threshold_argument():
     for bad in ["nan", "inf", "-0.1", "2.5", "", "a lot"]:  # nan and inf would also print NaN and Infinity
         with pytest.raises(argparse.ArgumentTypeError):
             evaluate._threshold(bad)
+
+
+@pytest.mark.parametrize("threshold", ["nan", "inf", "-1", "3"])
+def test_the_command_line_turns_away_a_bad_threshold_before_loading_the_model(monkeypatch, capsys, threshold):
+    monkeypatch.setattr(semantic, "_get_vectorizer", lambda: pytest.fail("the model was loaded"))
+
+    with pytest.raises(SystemExit) as exc:
+        evaluate.cli(["--threshold", threshold])
+
+    assert exc.value.code == 2
+    assert f"--threshold: expected a number from 0 to 2, got {threshold!r}" in capsys.readouterr().err
+
+
+def test_the_command_line_prints_standard_json(monkeypatch, capsys):
+    monkeypatch.delenv("SEMANTIC_CACHE_DISTANCE_THRESHOLD", raising=False)
+    vectorizer = SimpleNamespace(embed_many=lambda texts: [[1.0, 0.0] for _ in texts])  # all the same meaning
+    monkeypatch.setattr(semantic, "_get_vectorizer", lambda: vectorizer)
+
+    evaluate.cli(["--json"])
+
+    def not_json(name):
+        raise ValueError(f"{name} isn't JSON")
+
+    result = json.loads(capsys.readouterr().out, parse_constant=not_json)
+    assert result["threshold"] == semantic.DEFAULT_DISTANCE_THRESHOLD
+    assert None in [case["distance"] for case in result["missed"]]  # rewordings the cache never compares

@@ -247,30 +247,46 @@ the same (bge-small embeddings, stored in Redis) and returns its answer without
 calling Gemini. The same model, system prompt, chunks, stages and soft output
 limit are needed for a hit; only the question is compared by meaning.
 Code in ``` blocks isn't compared by meaning but has to be the same exactly, so
-the same question about an edited file is a miss. Text of more than one line
-outside the blocks has to be the same exactly too, as the cache can't tell
-pasted lines (code, a document, an error) from the question: such a prompt only
-hits when it's asked again in the same words. A question over 64 tokens
-(about 45 words) without its code blocks skips the semantic cache: pasted text
-that long outweighs the question, so another question about the same text would
-look the same. A paste on the question's own line counts as question, so two
-questions about the same one-line paste (a sentence, a query, a line of code),
-or one question about two versions of it, can still match. `inline code` has
-to be the same exactly, but it still counts as part of the question, so two
-questions about the same inline paste can match too: a paste goes in a
-``` block. The model doesn't see letter case, accents or spacing either, so a
-question that differs from a stored one only in those (indentation in code,
-True vs true) is a miss.
-A hit is also turned away when the stored question may ask the opposite, as
-the model puts these as close as rewordings: when two words trade places
-around another ("Is Python faster than Java?" and "Is Java faster than
-Python?" are 0.005 apart), or a word of one question is in the other with un,
-in, im, il, ir, non or dis in front ("Is FastAPI thread safe?" and "... thread
-unsafe?", 0.030). Words like is, do, what and it may trade places, as
-rewordings move them, and so may a phrase moved to the front: "In Python, how
-do I reverse a list?" still finds "How do I reverse a list in Python?".
-Some rewordings miss for this: two things named in the other order ("Should I
-use Flask or FastAPI?" and "... FastAPI or Flask?"), and into for to.
+the same question about an edited file is a miss. The model also puts some
+questions that need another answer as close as rewordings, so the cache checks
+these itself. Text of more than one line outside the blocks has to be the same
+exactly, as the cache can't tell pasted lines (code, a document, an error) from
+the question, and so does text with a number, in `inline code` too (digits, ½,
+or a word from zero to twenty, the tens, hundred, thousand, million, billion):
+"Should the limit be at least 10?" and "... at most 10?" are 0.017 apart. Such
+a prompt only hits when it's asked again in the same words. Text of one line
+without a number needs the same operators in the same order (+ - * / % ^ = < >
+! & | ~, brackets, × ÷ ± · ¬ and the other math symbols, a colon followed by
+something other than a space, quote marks other than an apostrophe in a word
+(a curly one counts as the straight one), and plus, minus, times, multiplied,
+divided, modulo, squared, cubed: "(x + y) * z" and "x + y * z" are 0.028 apart,
+"d[key]" and "d(key)" 0.012, "print('x')" and "print(x)" 0.009) and as
+many negations (not, no, never, none, nothing, nobody, nowhere, neither, nor,
+without, cannot, non, n't: "How do I check if a list is empty?" and "... is not
+empty?" are 0.020 apart). A hit is also turned away when the stored question
+may ask the opposite: when two words trade places around another ("Is Python
+faster than Java?" and "Is Java faster than Python?" are 0.005 apart), or a
+word of one question is in the other with un, in, im, il, ir, non or dis in
+front ("Is FastAPI thread safe?" and "... thread unsafe?", 0.030). Words like
+is, do, what and it may trade places, as rewordings move them, and so may a
+phrase moved to the front: "In Python, how do I reverse a list?" still finds
+"How do I reverse a list in Python?". These checks turn away some rewordings
+too: one that keeps a number ("What's 17 + 25?" for "What is 17 + 25?", or a
+name like `utf8`), drops a bracket, a quote or an operator word ("zip()" and
+"zip", "the 'yield' keyword" and "the yield keyword"), says a negation another
+way ("can't find" and "fails to find"), names two things in the other order
+("Should I use Flask or FastAPI?" and "... FastAPI or Flask?"), or has into
+for to.
+A question over 64 tokens (about 45 words) without its code blocks skips the
+semantic cache: pasted text that long outweighs the question, so another
+question about the same text would look the same. A paste on the question's
+own line counts as question, so two questions about the same one-line paste (a
+sentence, a query, a line of code), or one question about two versions of it,
+can still match. `inline code` has to be the same exactly, but it still counts
+as part of the question, so two questions about the same inline paste without
+a number can match too: a paste goes in a ``` block. The model doesn't see
+letter case, accents or spacing either, so a question that differs from a
+stored one only in those (indentation in code, True vs true) is a miss.
 cache="refresh" skips the lookup and stores the new answer, cache="off" skips
 both. Hits have cache_status hit and cache_hit "semantic" (exact hits: "exact").
 The answer is stored after the reply is sent, so until that's done (usually
@@ -298,19 +314,29 @@ Redis has to be running, see REDIS (DOCKER) below. To see what's in the cache:
     uv run python -m cache.semantic clear                      (delete everything, asks first)
 
 To check the distance threshold, cache.evaluate embeds 20 reworded questions
-(should hit) and 20 look-alike questions that need a different answer (should
-not hit, e.g. optional vs required) and reports the hit and false hit rates.
-It needs the embedding model but not Redis or Gemini:
+(should hit) and 39 look-alike questions that need a different answer (should
+not hit, e.g. optional vs required, and pairs the checks above catch) and
+reports the hit and false hit rates. A pair the checks turn away never hits, as
+in the cache. It needs the embedding model but not Redis or Gemini:
 
     uv run python -m cache.evaluate            (at the configured threshold)
     uv run python -m cache.evaluate --sweep    (a range of thresholds)
 
-The default, 0.04, is the highest threshold in the sweep with no wrong hits,
-and it finds 6 of the 20 rewordings (0.1 found 13, but answered 8 of the 20
-look-alikes wrongly). Questions that differ only in a number or an operator can
-be closer than that ("What is 17 + 25? Reply with only the number." and the
-same with 17 * 25 are 0.009 apart), so a hit also needs the same numbers and
-operators (+ - * / % ^ = < > ! & | ~) in the same order.
+The default, 0.04, finds 6 of the 20 rewordings and answers 4 of the 39
+look-alikes wrongly, and no threshold in the sweep does better on both: 0.02
+finds 1 and still answers 3 wrongly, 0.06 finds 7 but answers 6 wrongly, 0.1
+finds 12 but answers 11 wrongly. The 4 are words swapped for their opposite
+with no shared root (true and false, faster and slower, safe and dangerous, the
+same and different), which no check catches. The checks miss other kinds too,
+which cache.evaluate doesn't have: opposites that share a root but aren't a
+word and that word with a negative prefix (inbound and outbound, 0.028), a
+negation without its apostrophe or not in the list (isnt, cant, hardly: 0.017
+to 0.032), an amount that isn't a number, changed or with other words around
+it ("once" and "twice", 0.027, "at least a dozen" and "at most a dozen",
+0.004), and punctuation the checks skip ("{a: b}" and "{a, b}", 0.028). All of
+these are as close as a rewording ("Is FastAPI faster than Flask?" and "...
+slower than Flask?" are 0.013 apart), and no threshold separates them. That's
+why a request opts in to the semantic cache with cache="use".
 
 Redis keeps everything in memory only, nothing is written to disk. Restarting
 the server keeps the cache (Redis runs separately); restarting the Redis

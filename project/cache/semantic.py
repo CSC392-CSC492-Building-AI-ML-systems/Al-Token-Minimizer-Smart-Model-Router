@@ -21,14 +21,20 @@ like plus) have to be the same, in the same order, as the model barely tells
 A hit is turned away, too, when it may ask the opposite: when two words trade
 places around another ("Is Python faster than Java?" and "Is Java faster than
 Python?"), or a word of one question is in the other with un, in, im, il, ir,
-non or dis in front ("thread safe" and "thread unsafe").
+non or dis in front ("thread safe" and "thread unsafe"). What these leave, like
+a word swapped for its opposite with no shared root (true and false, faster and
+slower), a negation or an amount they don't know (isnt, hardly, a dozen) or a
+comma for a colon ({a: b} and {a, b}), is as close as a rewording, and no
+threshold tells it apart, so a request opts in to this cache (cache="use" in
+main.py).
 A question over QUESTION_TOKENS without its code blocks is
 neither stored nor looked up: pasted text that long outweighs the question in
 the embedding, so another question about the same text would match it. A paste
-on the question's own line counts as question.
+on the question's own line counts as question, and so does `inline code`,
+which has to be the same exactly too.
 The model doesn't see letter case, accents or spacing either, so a question
 that differs from the stored one only in those (an indented line of code, True
-vs true) is a miss, and `inline code` has to be the same exactly too.
+vs true) is a miss.
 
 Needs Redis Stack running (docker compose up -d in this folder). REDIS_URL in
 .env points somewhere else; the default is redis://localhost:6379. When Redis
@@ -60,7 +66,8 @@ from compressor.pipeline import Prompt
 
 EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 # Cosine distance, about similarity 0.96 and up: the highest in cache.evaluate's
-# sweep that returns no look-alike question's answer. Retune with it.
+# sweep whose only wrong answers are for opposites no check catches (faster vs
+# slower), which no threshold separates from rewordings. Retune with it.
 DEFAULT_DISTANCE_THRESHOLD = 0.04
 DEFAULT_TTL_SECONDS = 5 * 60 * 60  # entries expire 5 hours after they're stored, unless .env says otherwise
 CACHE_NAME = "semantic_cache"  # Redis index name, and the prefix of every key
@@ -253,21 +260,22 @@ def _has_number(text):
 
 
 def _exact(text):
-    """The parts of `text` a hit needs letter for letter: its code blocks, and
-    the rest itself if it has more than one line or a number, also in `inline
-    code`. Lines outside a block may be pasted (code, a document, an error),
-    which the cache can't tell from the question, and a shared paste outweighs
-    the question; and the model barely sees what changes around a number
-    ("Should the limit be at least 10?" and "... at most 10?" are 0.017 apart,
-    the same with ten 0.018). Otherwise its `inline code`, the operators in
-    the rest, in the same order: symbols, brackets, quote marks other than an
-    apostrophe in a word (a curly one counts as the straight one), a colon with
-    no space after it and the words plus, minus, times, multiplied, divided,
-    modulo, squared and cubed, which the model barely tells apart either
-    ("(x + y) * z" and "x + y * z" are 0.028 apart, "d[key]" and "d(key)"
-    0.012, "print('x')" and "print(x)" 0.009), and how many negations the rest
-    has (not, no, never, n't ...), as "a list is empty" and "a list is not
-    empty" are 0.020 apart."""
+    """What of `text` a hit needs the same, apart from its meaning: its code
+    blocks letter for letter, and the rest too if it has more than one line or
+    a number, also in `inline code`. Lines outside a block may be pasted (code,
+    a document, an error), which the cache can't tell from the question, and a
+    shared paste outweighs the question; and the model barely sees what
+    changes around a number ("Should the limit be at least 10?" and "... at
+    most 10?" are 0.017 apart, the same with ten 0.018). Otherwise its `inline
+    code` letter for letter, the operators in the rest, in the same order:
+    symbols, brackets, quote marks other than an apostrophe in a word (a
+    curly one counts as the straight one), a colon with no space after it and
+    the words plus, minus, times, multiplied, divided, modulo, squared and
+    cubed, which the model barely tells apart either ("(x + y) * z" and "x +
+    y * z" are 0.028 apart, "d[key]" and "d(key)" 0.012, "print('x')" and
+    "print(x)" 0.009), and how many negations the rest has (not, no, never,
+    n't ...), as "a list is empty" and "a list is not empty" are 0.020 apart.
+    Word order and prefixes are left to _opposite()."""
     blocks = [match.group() for match in _CODE_BLOCK.finditer(text)]
     rest = _CODE_BLOCK.sub(" ", text)
     prose = _INLINE_CODE.sub(" ", rest)
