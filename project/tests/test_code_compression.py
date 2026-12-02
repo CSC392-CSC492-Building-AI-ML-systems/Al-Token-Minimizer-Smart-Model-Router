@@ -481,9 +481,9 @@ def binding(names, reordered=False):
     return f"match x:\n\n    case {pattern}:\n        pass\n"
 
 
-def keywords(count, form="f({})\n"):
+def keywords(count, form="f({})\n", value="0"):
     # compile() compares each keyword with all the others
-    return form.format(", ".join(f"k{i}  =  0" for i in range(count)))
+    return form.format(", ".join(f"k{i}  =  {value}" for i in range(count)))
 
 
 def names_used_further_in(count):
@@ -505,10 +505,12 @@ def not_passed_on(count):
     return f"{names}  =  0\n\nclass C:\n\n    {names}  =  0\n\n    def f(self):\n\n        return lambda: 0\n"
 
 
-def folds(count):
-    # Operations on two numbers are computed before compiling, and the ints
-    # computed could have the same hash
-    return "x  =  [" + ", ".join(["1  +  1"] * count) + "]\n"
+def pattern_values(count, keys=False):
+    # compile() compares the constants with the same hash with each other,
+    # and keeps those of patterns
+    if keys:
+        return "match x:\n\n    case {" + ", ".join(f"{i}:  _" for i in range(count)) + "}:\n        pass\n"
+    return "match x:\n\n    case " + "  |  ".join(map(str, range(count))) + ":\n        pass\n"
 
 
 def f_string(fields):
@@ -542,12 +544,12 @@ TYPE_PARAMETERS = pytest.mark.skipif(sys.version_info < (3, 12), reason="type pa
 # only 1,000 for the returns of 100 functions defined in a try block, which
 # don't make compile() write its finally block again. Then 1,000 keywords of a
 # call, a class and a class pattern, a scope that sees 1,000 names a function
-# binds or 1,000 names declared global, 2,000 operations on two numbers, and
-# an f-string with 1,000 braces (only before Python 3.12 do f-strings take
-# ast.parse long). Names the module and a class bind don't count. Since Python
-# 3.12, the scopes of type parameters and type aliases count too: 1,000 type
-# parameters with bounds, and a type alias in a function binding 1,000 names
-# with it.
+# binds or 1,000 names declared global, 1,000 values or keys of match
+# patterns, and an f-string with 1,000 braces (only before Python 3.12 do
+# f-strings take ast.parse long). Names the module and a class bind don't
+# count. Since Python 3.12, the scopes of type parameters and type aliases
+# count too: 1,000 type parameters with bounds, and a type alias in a function
+# binding 1,000 names with it.
 @pytest.mark.parametrize(("source", "compiled"), [
     ("".join(SCOPES) * 375, True),
     ("".join(SCOPES) * 375 + SCOPES[0], False),
@@ -566,15 +568,18 @@ TYPE_PARAMETERS = pytest.mark.skipif(sys.version_info < (3, 12), reason="type pa
     (keywords(1001), False),
     (keywords(1000, "class C({}):\n\n    pass\n"), True),
     (keywords(1001, "class C({}):\n\n    pass\n"), False),
-    (keywords(1000, "match x:\n\n    case C({}):\n        pass\n"), True),
-    (keywords(1001, "match x:\n\n    case C({}):\n        pass\n"), False),
+    # Values of patterns have a limit of their own
+    (keywords(1000, "match x:\n\n    case C({}):\n        pass\n", value="_"), True),
+    (keywords(1001, "match x:\n\n    case C({}):\n        pass\n", value="_"), False),
     (names_used_further_in(1000), True),
     (names_used_further_in(1001), False),
     (declared_global(1000), True),
     (declared_global(1001), False),
     (not_passed_on(1001), True),
-    (folds(2000), True),
-    (folds(2001), False),
+    (pattern_values(1000), True),
+    (pattern_values(1001), False),
+    (pattern_values(1000, keys=True), True),
+    (pattern_values(1001, keys=True), False),
     (f_string(1000), True),
     pytest.param(f_string(1001), False, marks=BEFORE_3_12),
     pytest.param(type_parameters(1000), True, marks=TYPE_PARAMETERS),
@@ -586,9 +591,10 @@ TYPE_PARAMETERS = pytest.mark.skipif(sys.version_info < (3, 12), reason="type pa
         "28-names-reordered", "29-names-reordered", "returns-in-functions-in-try", "1000-keywords",
         "1001-keywords", "1000-class-keywords", "1001-class-keywords", "1000-pattern-keywords",
         "1001-pattern-keywords", "1000-names-used-further-in", "1001-names-used-further-in",
-        "1000-names-declared-global", "1001-names-declared-global", "1001-names-not-passed-on", "2000-folds",
-        "2001-folds", "1000-f-string-braces", "1001-f-string-braces", "1000-type-parameters",
-        "1001-type-parameters", "1000-names-with-type-alias", "1001-names-with-type-alias"])
+        "1000-names-declared-global", "1001-names-declared-global", "1001-names-not-passed-on",
+        "1000-pattern-values", "1001-pattern-values", "1000-pattern-keys", "1001-pattern-keys",
+        "1000-f-string-braces", "1001-f-string-braces", "1000-type-parameters", "1001-type-parameters",
+        "1000-names-with-type-alias", "1001-names-with-type-alias"])
 def test_python_that_compile_would_take_long_on_passes_through_uncompiled(monkeypatch, source, compiled):
     compiles = []
 
@@ -603,6 +609,92 @@ def test_python_that_compile_would_take_long_on_passes_through_uncompiled(monkey
     assert compacted == compiled
     assert bool(compiles) == compiled
     assert same_tree
+
+
+def test_python_is_compiled_without_its_constants(monkeypatch):
+    # Ints that differ by a multiple of 2**61 - 1 have one hash, and compile()
+    # compares the constants with the same hash it keeps with each other, at
+    # each level of the tuples they are in
+    items = [str(i * (2**61 - 1) + 1) for i in range(200)]
+    for _ in range(20):
+        items = [f"({item},)" for item in items]
+    source = '"""Doc."""\n\nx  =  [' + ", ".join(items) + "]\n"
+    compiled = []
+
+    def compile_(tree, *args, **kwargs):
+        compiled.append([node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)])
+        return compile(tree, *args, **kwargs)
+
+    monkeypatch.setattr("compressor.code.compile", compile_, raising=False)
+    result = contents(compress_code_blocks(fenced(source)))
+    # Compared as bools: pytest's diff of strings this long would take minutes
+    compacted, same_tree = result != source, ast.dump(ast.parse(result)) == ast.dump(ast.parse(source))
+    assert compacted
+    assert same_tree
+    assert compiled == [["Doc."]]
+
+
+@pytest.mark.parametrize(("head", "kept", "compacted"), [
+    ("from __future__ import annotations\n\n", True, True),
+    ('"""Doc."""\n\nfrom __future__ import division\nfrom __future__ import generator_stop, annotations\n\n', True,
+     True),
+    ("", False, True),
+    ("import os\n\nfrom __future__ import annotations\n\n", False, False),
+    ("from .__future__ import annotations\n\n", sys.version_info < (3, 13), True),
+], ids=["future-import", "docstring-and-future-imports", "no-future-import", "late-future-import",
+        "relative-future-import"])
+def test_python_annotations_keep_their_constants_only_under_the_future_import(monkeypatch, head, kept, compacted):
+    # Under from __future__ import annotations compile() writes annotations
+    # back as text, and compiles none, if the import is among the statements
+    # the module starts with; before Python 3.13 one with dots counts too
+    compiled = []
+
+    def compile_(tree, *args, **kwargs):
+        compiled.append(sorted(
+            node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, int)
+        ))
+        return compile(tree, *args, **kwargs)
+
+    monkeypatch.setattr("compressor.code.compile", compile_, raising=False)
+    source = head + "def f(a:  1  =  2)  ->  3:\n    pass\n\n\nx:  4  =  5\n"
+    result = contents(compress_code_blocks(fenced(source)))
+    assert compiled == [[1, 3, 4] if kept else []]
+    assert (result != source) == compacted
+    assert ast.dump(ast.parse(result)) == ast.dump(ast.parse(source))
+
+
+@pytest.mark.parametrize(("source", "compacted"), [
+    ('"""Doc."""\n\nfrom __future__ import annotations\n\nx  =  1\n', True),
+    ("1\n\nfrom __future__ import annotations\n\nx  =  1\n", False),
+    ("match x:\n\n    case {1: a, 2: b}:\n        pass\n", True),
+    ("match x:\n\n    case {1: a, 1.0: b}:\n        pass\n", False),
+    ("match x:\n\n    case {True: a, 1: b}:\n        pass\n", False),
+    ("match x:\n\n    case -1  |  1+2j:\n        pass\n", True),
+    ('x  =  f"{1  +  2:>{10}}"\n', True),
+    ('from __future__ import annotations\n\nx:  f"a{b}"  =  1\n', True),
+    ('from __future__ import annotations\n\ndef f(a:  dict[str,  f"{b!r:>{10}}"]):\n    pass\n', True),
+    pytest.param('from __future__ import annotations\n\nx:  t"a{b:>{10}}"  =  1\n', True, marks=SINCE_3_14),
+], ids=["docstring-before-future-import", "number-before-future-import", "distinct-keys", "equal-keys",
+        "true-and-one-keys", "negative-and-complex-values", "f-string", "f-string-annotation",
+        "f-string-format-spec-annotation", "t-string-annotation"])
+def test_python_keeps_the_constants_that_can_make_it_invalid(source, compacted):
+    # A docstring may come before a __future__ import, a number may not, a
+    # mapping pattern can't have two equal keys, -1 and 1+2j must compute to
+    # constants, and annotations are written back as text, with the text of
+    # their f-strings and t-strings
+    result = contents(compress_code_blocks(fenced(source)))
+    assert (result != source) == compacted
+    assert ast.dump(ast.parse(result)) == ast.dump(ast.parse(source))
+
+
+def test_python_that_compile_raises_system_error_for_passes_through(monkeypatch):
+    # compile() raises SystemError for some trees ast.parse doesn't return
+    def compile_(*args, **kwargs):
+        raise SystemError("unexpected")
+
+    monkeypatch.setattr("compressor.code.compile", compile_, raising=False)
+    source = "x  =  1\n"
+    assert contents(compress_code_blocks(fenced(source))) == source
 
 
 def ordinary_python(size):

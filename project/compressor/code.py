@@ -9,8 +9,10 @@ results (for example JavaScript Function.toString()).
 """
 
 import ast
+import contextlib
 import io
 import re
+import sys
 import time
 import token
 import tokenize
@@ -31,19 +33,16 @@ _JS_PARSE_SECONDS = 0.5
 # the JavaScript's and counted the same way. compile() holds the GIL too and
 # can't be stopped part way, so a block that starts in time runs to the end,
 # and the limits below keep that short: at them the slowest code found takes
-# about 0.35 s, and real code at the size cap (about 2,000 lines) under 0.2 s.
-# Under the cap, compile() still takes time growing with the square of the
-# number of constants with the same hash, such as ints that differ by
-# multiples of 2**61 - 1, but written out those take 18 characters or more:
-# the 3,700 that fit took 0.23 s. Code that takes ast.parse or compile()
-# longer is described in _parses_quickly and _compiles_quickly.
+# about 0.6 s, and real code at the size cap (about 2,000 lines) under 0.2 s.
+# Code that takes ast.parse or compile() longer is described in
+# _parses_quickly, _compiles_quickly and _constants_hidden.
 _PYTHON_SECONDS = 0.5
 _MAX_PYTHON_BYTES = 80_000
 _MAX_PYTHON_SCOPES = 3_000
 _MAX_PYTHON_DEPTH = 20
 _MAX_PYTHON_NAMES = 1_000
 _MAX_PYTHON_KEYWORDS = 1_000
-_MAX_PYTHON_FOLDS = 2_000
+_MAX_PYTHON_PATTERN_VALUES = 1_000
 _MAX_PYTHON_FIELDS = 1_000
 _MAX_PYTHON_EXTRA_NODES = 100_000
 _PYTHON_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -61,11 +60,20 @@ _PYTHON_SCOPES = (
 )
 _PYTHON_DECLARATIONS = (ast.Global, ast.Nonlocal) + _PYTHON_TYPE_PARAMETERS
 # The nodes _compiles_quickly looks into: scopes, nodes that bind or declare
-# names, and those with keywords or numbers it counts
+# names, and those with keywords or pattern values it counts
 _PYTHON_CHECKED = {
     ast.Name, ast.arg, ast.alias, ast.ExceptHandler, ast.MatchAs, ast.MatchStar, ast.MatchMapping, ast.NamedExpr,
-    ast.Call, ast.MatchClass, ast.BinOp, *_PYTHON_SCOPES, *_PYTHON_DECLARATIONS,
+    ast.Call, ast.MatchClass, ast.MatchValue, *_PYTHON_SCOPES, *_PYTHON_DECLARATIONS,
 }
+# What _constants_hidden puts in the place of every constant it hides
+_EMPTY_LIST = ast.List([], ast.Load(), lineno=1, col_offset=0, end_lineno=1, end_col_offset=0)
+# The field holding the annotation of each node that has one
+_ANNOTATIONS = {
+    ast.arg: "annotation", ast.AnnAssign: "annotation", ast.FunctionDef: "returns", ast.AsyncFunctionDef: "returns",
+}
+# Before Python 3.13 compile() takes from .__future__ import as a __future__
+# import too
+_RELATIVE_FUTURE = sys.version_info < (3, 13)
 _PYTHON_EXITS = (ast.Return, ast.Break, ast.Continue)
 _PYTHON_BLOCKS = (ast.stmt, ast.excepthandler, ast.match_case)
 _OPEN_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)$")
@@ -292,10 +300,96 @@ def _bound_names(node):
     return [name for name in (getattr(node, "name", None), getattr(node, "rest", None)) if isinstance(name, str)]
 
 
-def _is_number(node):
-    while isinstance(node, ast.UnaryOp):
-        node = node.operand
-    return isinstance(node, ast.Constant) and isinstance(node.value, (int, float, complex))
+@contextlib.contextmanager
+def _constants_hidden(tree):
+    """Put an empty list in the place of each constant of tree that can't make compile() reject it, until the block ends.
+
+    compile() keeps the constants of code in dicts, comparing those with the
+    same hash with each other, and merges each level of a tuple of constants
+    with those it keeps. Ints that differ by a multiple of 2**61 - 1 have one
+    hash, as can floats, complex numbers and tuples chosen for it: 80 KB of
+    such ints took it 1.5 s when each was in 20 nested 1-tuples, and 3.8 s
+    when in 50. Merging a tuple takes time growing with the square of its
+    levels too: 80 KB of tuples of distinct ints nested 190 deep took 1.9 s.
+    An empty list isn't a constant. A constant can only make compile() reject
+    code as a statement (a docstring may come before a __future__ import), in
+    a match pattern (a mapping pattern can't have two equal keys, and -1 must
+    compute to a constant), or in an annotation under from __future__ import
+    annotations, which compile() writes back as text: it can't write an int of
+    over 4,300 digits, and raises SystemError if the text of an f-string or
+    t-string in one isn't a constant. So those are kept: compile() ignores
+    constant statements other than docstrings and compiles no annotation it
+    writes back as text, and _compiles_quickly counts the values of patterns.
+    With the constants hidden compile() warns about some code differently,
+    such as a list subscripted by an int, but this module ignores the
+    warnings of compile().
+
+    The same empty list stands in for every constant. The garbage collector
+    goes through every object a process holds, more often the more objects
+    are made, and in a process with the libraries of the server a new list for
+    each constant made blocks of 80 KB of constants take up to 0.13 s more.
+    compile() doesn't change the tree, so the constants are put back after,
+    and the tree needn't be parsed again for it.
+    """
+    annotations_kept = _annotations_as_text(tree)
+    parents, keys, constants = [], [], []
+    pending = [tree]
+    try:
+        while pending:
+            node = pending.pop()
+            annotation = _ANNOTATIONS.get(type(node)) if annotations_kept else None
+            for field in node._fields:
+                if field == annotation:
+                    continue
+                value = getattr(node, field)
+                if isinstance(value, list):
+                    for index, child in enumerate(value):
+                        if isinstance(child, ast.Constant):
+                            parents.append(value)
+                            keys.append(index)
+                            constants.append(child)
+                            value[index] = _EMPTY_LIST
+                        elif isinstance(child, ast.AST) and not isinstance(child, ast.pattern):
+                            pending.append(child)
+                elif isinstance(value, ast.Constant):
+                    if not isinstance(node, ast.Expr):  # the constant of a statement is kept
+                        parents.append(node)
+                        keys.append(field)
+                        constants.append(value)
+                        setattr(node, field, _EMPTY_LIST)
+                elif isinstance(value, ast.AST) and not isinstance(value, ast.pattern):
+                    pending.append(value)
+        yield
+    finally:
+        for parent, key, constant in zip(parents, keys, constants):
+            if isinstance(parent, list):
+                parent[key] = constant
+            else:
+                setattr(parent, key, constant)
+
+
+def _annotations_as_text(tree):
+    """Whether compile() writes the annotations of tree back as text, under from __future__ import annotations.
+
+    compile() takes __future__ imports only from the statements a module
+    starts with, after its docstring. It rejects any later one, but before
+    Python 3.14 only once it has compiled the code before it, annotations
+    included.
+    """
+    body = tree.body
+    docstring = int(
+        bool(body) and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    )
+    for statement in body[docstring:]:
+        if not (
+            isinstance(statement, ast.ImportFrom) and statement.module == "__future__"
+            and (statement.level == 0 or _RELATIVE_FUTURE)
+        ):
+            return False
+        if any(alias.name == "annotations" for alias in statement.names):
+            return True
+    return False
 
 
 def _compiles_quickly(tree):
@@ -322,15 +416,15 @@ def _compiles_quickly(tree):
     function 19 scopes in uses, and making 31 KB of calls, 0.58 s. compile()
     compares each keyword of a call, class or class pattern with all the
     others, and a call with 13,900 keyword arguments took 0.95 s. It compares
-    constants with the same hash with each other too, and 4,800 complex
-    numbers with the same hash, such as 2000006-2j and 3000009-3j, each
-    computed from two numbers, took 0.57 s. So no scope may see over 1,000
-    names, no node have over 1,000 keywords, and the code compute at most
-    2,000 operations on two numbers. In those files scopes see up to 183
-    names, nodes have up to 88 keywords, and code computes up to 1,029 such
-    operations.
+    constants with the same hash with each other too, and _constants_hidden
+    leaves it those of match patterns: 4,800 complex numbers with one hash,
+    such as 2000006-2j and 3000009-3j, as the values of a pattern took
+    0.31 s. So no scope may see over 1,000 names, no node have over 1,000
+    keywords, and the patterns have at most 1,000 values and keys in all. In
+    those files scopes see up to 183 names, nodes have up to 88 keywords, and
+    patterns have up to 28 values and keys.
     """
-    nodes = folds = 0
+    nodes = values = 0
     module, scopes = _Scope(tree), []
     pending = [(tree, module)]
     while pending:
@@ -342,8 +436,10 @@ def _compiles_quickly(tree):
                 keywords = node.kwd_attrs if isinstance(node, ast.MatchClass) else node.keywords
                 if len(keywords) > _MAX_PYTHON_KEYWORDS:
                     return False
-            elif isinstance(node, ast.BinOp) and _is_number(node.left) and _is_number(node.right):
-                folds += 1
+            elif isinstance(node, ast.MatchValue):
+                values += 1
+            elif isinstance(node, ast.MatchMapping):
+                values += len(node.keys)
             if scope.function or isinstance(node, _PYTHON_DECLARATIONS):
                 scope.names.update(_bound_names(node))
             if isinstance(node, ast.NamedExpr):
@@ -361,7 +457,7 @@ def _compiles_quickly(tree):
                     return False
         for child in ast.iter_child_nodes(node):
             pending.append((child, scope))
-    if folds > _MAX_PYTHON_FOLDS:
+    if values > _MAX_PYTHON_PATTERN_VALUES:
         return False
     for scope in scopes:  # each after the scope it is in
         scope.visible = scope.outer.visible + len(scope.outer.names)
@@ -395,7 +491,8 @@ def _compress_python(source):
             return source
         # ast.parse alone also accepts incomplete executable contexts such as
         # a top-level return. Compiling checks them without executing anything.
-        compile(original, _PYTHON_FILENAME, "exec")
+        with _constants_hidden(original):
+            compile(original, _PYTHON_FILENAME, "exec")
         if any(
             (item.type == tokenize.COMMENT and _PYTHON_DIRECTIVE.search(item.string))
             or (item.type == token.NAME and item.string in _SOURCE_REFLECTION)
@@ -419,7 +516,9 @@ def _compress_python(source):
         if _python_payload(tokens) != _python_payload(_whole_strings(_python_tokens(candidate), candidate)):
             return source
         return candidate
-    except (SyntaxError, ValueError, tokenize.TokenError, RecursionError):
+    # compile() raises SystemError for some trees ast.parse doesn't return,
+    # which _constants_hidden could make under a later Python
+    except (SyntaxError, ValueError, SystemError, tokenize.TokenError, RecursionError):
         return source
 
 
