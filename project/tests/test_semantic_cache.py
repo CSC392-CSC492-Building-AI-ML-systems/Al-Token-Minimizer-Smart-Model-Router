@@ -530,10 +530,12 @@ def test_a_question_with_and_for_or_is_a_miss(redis_cache, asked, then):
 @pytest.mark.parametrize(
     ("asked", "then"),
     [
-        # bge-small puts these 0.020 and 0.035 apart, under the 0.04 threshold
+        # bge-small puts these 0.020 to 0.035 apart, under the 0.04 threshold
         ("How do I sort and dedupe a list?", "How do I dedupe a sorted list?"),
         ("How do I dedupe a sorted list?", "How do I sort and dedupe a list?"),
         ("How do I read and parse a JSON file in Python?", "How do I parse a JSON file in Python?"),
+        # and and or are counted as words: handle and error have them only as parts of words
+        ("How do I handle a timeout in requests?", "How do I deal with a timeout error in requests?"),
     ],
 )
 def test_a_rewording_that_adds_or_drops_an_and_still_hits(redis_cache, asked, then):
@@ -687,6 +689,8 @@ def test_code_in_another_letter_case_is_a_miss(redis_cache, asked, then):
         ("What does #include do in C?", "In C, what does #include do?"),
         ("Explain os.Path's role.", "Explain the role os.Path plays."),
         ("What is tar -C's argument?", "what is the argument of tar -C"),
+        # an apostrophe inside a word isn't code, so isn't can move from the front
+        ("Isn't a tuple immutable in Python?", "In Python, isn't a tuple immutable?"),
         # the same two forms of a flag, in another order
         ("What is the difference between tar -C and tar -c?", "How do tar -c and tar -C differ?"),
         # ¿ isn't a symbol of code, and one only at the end of a word doesn't count
