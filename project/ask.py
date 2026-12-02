@@ -5,10 +5,10 @@ import json
 import math
 import os
 import sys
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPHandler, Request, build_opener
 
 from dotenv import dotenv_values
 
@@ -44,6 +44,38 @@ def ask_timeout():
     if not MIN_TIMEOUT_SECONDS <= seconds <= MAX_TIMEOUT_SECONDS:  # (NaN too)
         seconds = 120
     return math.ceil(5 * seconds + 60)
+
+
+class RequestNotRead(Exception):
+    """The proxy took the connection but didn't read the whole request in time.
+
+    It isn't an OSError, as TimeoutError is: urllib raises an OSError from sending
+    the request as a URLError, the same as one from connecting.
+    """
+
+
+class _Connection(HTTPConnection):
+    """HTTPConnection, but a timeout while sending the request raises RequestNotRead:
+    a prompt bigger than the socket buffers (a few MB) can't all be sent to a proxy
+    that isn't reading, e.g. one paused with Ctrl+Z."""
+
+    def send(self, data):
+        if self.sock is None:
+            self.connect()  # outside the try, so a connect timeout stays a URLError
+        try:
+            super().send(data)
+        except TimeoutError as exc:
+            raise RequestNotRead from exc
+
+
+class _Handler(HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_Connection, req)
+
+
+def urlopen(request, timeout):
+    """urllib's urlopen, with _Connection for http:// URLs."""
+    return build_opener(_Handler).open(request, timeout=timeout)
 
 
 def cli(argv=None):
@@ -114,7 +146,12 @@ def cli(argv=None):
         # status, never provider bodies or exception text.
         print(f"Request failed: proxy returned HTTP {exc.code}.", file=sys.stderr)
         return 1
-    except (URLError, TimeoutError, OSError, HTTPException):
+    except (TimeoutError, RequestNotRead):
+        # A timeout after connecting (one while connecting is a URLError): the proxy has
+        # the connection, but didn't read the request or didn't answer it in time
+        print(f"Request failed: the proxy didn't answer within {timeout} seconds.", file=sys.stderr)
+        return 1
+    except (URLError, OSError, HTTPException):
         print("Request failed: could not reach the proxy.", file=sys.stderr)
         return 1
     except (json.JSONDecodeError, UnicodeDecodeError):

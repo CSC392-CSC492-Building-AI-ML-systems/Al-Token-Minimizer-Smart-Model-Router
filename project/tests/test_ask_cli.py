@@ -2,6 +2,7 @@
 
 import io
 import json
+import socket
 from http.client import BadStatusLine
 from urllib.error import HTTPError, URLError
 
@@ -216,3 +217,70 @@ def test_invalid_json_response_is_reported_without_body(monkeypatch, capsys):
     assert captured.out == ""
     assert "invalid JSON" in captured.err
     assert "private answer" not in captured.err
+
+
+# A small request fits in the socket buffers, so ask.py times out waiting for the answer.
+# They hold a few MB (up to 4 MB each way on macOS), so with 16 MB it times out while
+# sending, which urllib raises as a URLError, as it does a timeout while connecting
+@pytest.mark.parametrize("prompt_size", [100, 16_000_000])
+def test_a_proxy_that_doesnt_answer_in_time_isnt_called_unreachable(monkeypatch, capsys, prompt_size):
+    # The proxy takes the request and sends nothing back, as when its worker is stuck or
+    # the server is paused (Ctrl+Z): the connection waits in the listening socket
+    with socket.create_server(("127.0.0.1", 0)) as proxy:
+        proxy.settimeout(5)
+        monkeypatch.setattr(ask, "BASE", f"http://127.0.0.1:{proxy.getsockname()[1]}")
+        monkeypatch.setattr(ask, "ask_timeout", lambda: 0.5)  # 660 s by default
+        assert ask.cli(["x" * prompt_size]) == 1
+        connection, _ = proxy.accept()
+        with connection:
+            assert connection.recv(65536).startswith(b"POST /ask HTTP/1.1\r\n")
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "Request failed: the proxy didn't answer within 0.5 seconds.\n"
+
+
+def test_a_proxy_that_isnt_running_is_called_unreachable(monkeypatch, capsys):
+    with socket.create_server(("127.0.0.1", 0)) as proxy:
+        port = proxy.getsockname()[1]
+    # Nothing listens on the port now, so the connection is refused at once
+    monkeypatch.setattr(ask, "BASE", f"http://127.0.0.1:{port}")
+    monkeypatch.setattr(ask, "ask_timeout", lambda: 5)  # not 660 s if something took the port
+    assert ask.cli(["private prompt"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "Request failed: could not reach the proxy.\n"
+
+
+def test_a_proxy_that_doesnt_take_the_connection_in_time_is_called_unreachable(monkeypatch, capsys):
+    # e.g. one whose listening socket is full. HTTPConnection connects with
+    # socket.create_connection, which raises this when the connection times out
+    with socket.create_server(("127.0.0.1", 0)) as unused:
+        address = unused.getsockname()
+    addresses = []
+
+    def time_out(address, *args):
+        addresses.append(address)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "create_connection", time_out)
+    monkeypatch.setattr(ask, "BASE", f"http://127.0.0.1:{address[1]}")  # refused without the stub
+    assert ask.cli(["private prompt"]) == 1
+    assert addresses == [address]
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "Request failed: could not reach the proxy.\n"
+
+
+@pytest.mark.parametrize(("argv", "error", "message"), [
+    (["Hello"], TimeoutError("timed out"), "the proxy didn't answer within 660 seconds"),
+    (["--usage"], TimeoutError("timed out"), "the proxy didn't answer within 10 seconds"),
+    (["Hello"], ask.RequestNotRead(), "the proxy didn't answer within 660 seconds"),  # while sending
+    (["Hello"], URLError(TimeoutError("timed out")), "could not reach the proxy"),  # while connecting
+])
+def test_a_timeout_says_how_long_ask_waited_unless_connecting(monkeypatch, capsys, argv, error, message):
+    def fail(request, timeout):
+        raise error
+
+    monkeypatch.setattr(ask, "urlopen", fail)
+    assert ask.cli(argv) == 1
+    assert capsys.readouterr().err == f"Request failed: {message}.\n"
