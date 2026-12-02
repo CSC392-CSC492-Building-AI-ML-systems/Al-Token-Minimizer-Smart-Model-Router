@@ -569,35 +569,47 @@ with tab_cache:
 
 
 # ------------------------------------------------------ Knowledge Hub tab
-def kb_call(method, path, **kwargs):
-    """Call a /kb endpoint. Returns the JSON, or None after showing the error."""
+def kb_call(method, path, *, keep_error=False, **kwargs):
+    """Call a /kb endpoint. Returns the JSON, or None after showing the error, or with
+    `keep_error` after keeping it in st.session_state.kb_error for the tab to show."""
     try:
         resp = requests.request(method, f"{api_url}{path}", timeout=timeout, **kwargs)
     except requests.RequestException as exc:
-        st.error(f"Could not reach the API: {exc}")
-        return None
-    if resp.ok:
-        return resp.json()
-    try:
-        detail = resp.json().get("detail")
-    except ValueError:
-        detail = resp.text
-    # Not as Markdown: an error can repeat what was sent, like the name of a page to delete
-    st.error(f"HTTP {resp.status_code}")
-    st.json(detail) if isinstance(detail, (dict, list)) else st.code(str(detail))
+        error = [f"Could not reach the API: {exc}"]
+    else:
+        if resp.ok:
+            return resp.json()
+        try:
+            detail = resp.json().get("detail")
+        except ValueError:
+            detail = resp.text
+        error = [f"HTTP {resp.status_code}", detail]
+    if keep_error:
+        st.session_state.kb_error = error
+    else:
+        show_kb_error(*error)
     return None
+
+
+def show_kb_error(message, *detail):
+    """Show the error of a /kb call, and the detail the API sent with it, if it answered."""
+    st.error(message)
+    # Not as Markdown: an error can repeat what was sent, like the name of a page to delete
+    for d in detail:
+        st.json(d) if isinstance(d, (dict, list)) else st.code(str(d))
 
 
 def wait_for_index(limit_seconds=180):
     """After a change, wait until the background rebuild is done.
 
     Every caller draws the page again right after (st.rerun), which wipes what is shown here,
-    so the warning that the rebuild is still going is kept for the tab to show, like kb_message.
+    so the warning that the rebuild is still going, or an error from /kb/status, is kept for
+    the tab to show, like kb_message.
     """
     with st.spinner("Rebuilding the knowledge-base index (embedding the pages)..."):
         deadline = time.monotonic() + limit_seconds
         while time.monotonic() < deadline:
-            status = kb_call("GET", "/kb/status")
+            status = kb_call("GET", "/kb/status", keep_error=True)
             if status is None or status["state"] != "rebuilding":
                 return status
             time.sleep(1)
@@ -614,6 +626,8 @@ with tab_kb:
         st.success(msg)
     if warning := st.session_state.pop("kb_warning", None):
         st.warning(warning)
+    if error := st.session_state.pop("kb_error", None):
+        show_kb_error(*error)
 
     listing = kb_call("GET", "/kb/pages")
     if listing is not None:

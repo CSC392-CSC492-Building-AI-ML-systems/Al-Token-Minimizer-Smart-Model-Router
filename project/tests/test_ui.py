@@ -611,3 +611,51 @@ def test_a_rebuild_that_takes_too_long_is_still_reported_after_the_page_is_drawn
     app.run()  # shown once, like the message
     assert not app.success
     assert still not in [w.value for w in app.warning]
+
+
+def locked():
+    resp = reply({"detail": "the index is locked"})
+    resp.status_code = 500
+    return resp
+
+
+# An error from /kb/status during the wait has to be there once the page is drawn again, too
+@pytest.mark.parametrize("action, messages", [
+    (add_page, ["Added notes.md."]),
+    (press("Rebuild index"), []),
+    (press("Delete"), ["Removed notes.md."]),
+], ids=["add-a-page", "rebuild", "delete"])
+@pytest.mark.parametrize("failure, errors, code", [
+    (locked, ["HTTP 500"], ["the index is locked"]),
+    (no_api, ["Could not reach the API: no API in these tests"], []),
+], ids=["http-500", "api-down"])
+def test_an_error_while_waiting_for_a_rebuild_is_shown_after_the_page_is_drawn_again(
+        app, monkeypatch, action, messages, failure, errors, code):
+    status = {"state": "ready", "error": None, "built_at": None, "seconds": None, "kb_version": "v2",
+              "index_version": "v2", "chunks": 3, "up_to_date": True}
+
+    def api(method, url, **kwargs):
+        if url.endswith("/kb/status"):
+            return failure()
+        if method == "GET" and url.endswith("/kb/pages"):
+            return reply({"pages": [{"name": "notes.md", "source": "user", "chars": 7}], "status": status})
+        if method == "POST" and url.endswith("/kb/pages"):
+            return reply({"name": "notes.md", "replaced": False, "status": "rebuilding"})
+        if method == "POST" and url.endswith("/kb/rebuild"):
+            return reply({"status": "rebuilding"})
+        if method == "DELETE" and url.endswith("/kb/pages/notes.md"):
+            return reply({"name": "notes.md", "status": "rebuilding"})
+        return no_api()
+
+    monkeypatch.setattr(requests, "request", api)
+    action(app)
+
+    assert [s.value for s in app.success] == messages
+    assert [e.value for e in app.error] == errors
+    assert [c.value for c in app.code] == code
+    assert not app.exception
+
+    app.run()  # shown once, like the message
+    assert not app.success
+    assert not app.error
+    assert not app.code
