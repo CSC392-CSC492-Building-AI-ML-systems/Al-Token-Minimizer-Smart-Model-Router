@@ -158,14 +158,23 @@ def privacy_summary():
 
 # A blank line. Only \n line breaks count, so a text with \r ones has more of its `![` escaped.
 BLANK_LINE = re.compile(r"(\n[ \t]*)(?=\n)")
+# What could start a link definition: `[label]:` at the start of a line, after any indent (a list
+# item's text can be indented any amount) and quote or list markers. The label has no unescaped
+# bracket and can go on over lines. Streamlit strips the whitespace before the first line and skips
+# a byte order mark. Lines in code count too, since where code ends depends on how Streamlit reads
+# the blocks around it: a ``` in a :::note container ends at its :::.
+DEFINITION = re.compile(r"(?<![^\n\r])(?:[^\S\n\r]|[\ufeff>*+.)0-9-])*\[(?:\\.|[^\\\[\]])*\]:", re.DOTALL)
 
 
 def escape_images(text):
     r"""Escape `![` as `!\[` wherever it could start an image."""
     # An image is ![alt](url), ![alt][label] or ![label], and the last two need a link
-    # definition ([label]: url) somewhere in the text
-    if "]:" in text:
-        return text.replace("![", "!\\[")
+    # definition ([label]: url) somewhere in the text. Escaping can make one, as a label can't have
+    # a bracket in it: [a![b]: url isn't one, but [a!\[b]: url is. So it is looked for with every
+    # `![` escaped, which makes every label that escaping only some of them, as below, can make.
+    escaped = text.replace("![", "!\\[")
+    if DEFINITION.search(escaped):
+        return escaped
     # A paragraph ends at a blank line in any block, so an `![` with no `](` after it before
     # the next blank line can't start an image, however Streamlit reads the blocks around it
     parts = BLANK_LINE.split(text)
@@ -249,7 +258,11 @@ def show_markdown(text):
     The text is shown in one piece, so lists and quotes keep their code and text. An `![`
     that can't start an image is left as it is, since code would show the backslash (Rust's
     `vec![1]`). So code shows it only where an image could start: before a `](` with no blank
-    line between them, or anywhere in a text with a link definition (`[label]: url`).
+    line between them, or anywhere in a text with a line that could start a link definition
+    (`[label]: url`) once its `![` are escaped: `[label]:` at the start of the line, after any
+    indent and quote or list markers, in code too, as in a TypeScript line
+    `[key: string]: number;`. A `]:` after anything else, as in Python's `if stack[-1]:` or
+    JavaScript's `{ [name]: value }`, can't start one.
 
     A Mermaid diagram loads images too (a node `A@{ img: "https://..." }`), so a code block
     whose language has mermaid in it, in any case, is shown as its code instead: a `_` goes
