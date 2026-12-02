@@ -4,6 +4,7 @@ Run the API first:   uvicorn main:app --reload
 Then run this:       streamlit run ui.py
 """
 
+import html
 import re
 import time
 from datetime import datetime, time as dtime, timedelta, timezone
@@ -192,6 +193,44 @@ def escape_images(text):
     return "".join(parts)
 
 
+# A run of 3 or more backticks or tildes, which could open a fenced code block wherever it is on
+# its line: after a list marker, a quote marker or a footnote label too. A backtick fence has no
+# backtick after it on its line.
+FENCE = r"(?:(?<!`)`{3,}(?![^`\r\n]*`)|(?<!~)~{3,})"
+FENCE_RUN = re.compile(FENCE)
+FENCE_AT_END = re.compile(FENCE + r"\Z")
+# A fence, the spaces after it and the word after them, the language of its code block
+FENCE_LANGUAGE = re.compile(FENCE + r"[ \t]*([^ \t\r\n]*)")
+NEXT_WORD = re.compile(r"[ \t]+([^ \t\r\n]*)")
+
+
+def escape_diagrams(text):
+    """Put a `_` before the language of each fence Streamlit could draw as a Mermaid diagram."""
+    # Streamlit draws a code block as a diagram when the word after the first `language-` in its
+    # class name is mermaid, in any case. The class name is `language-` and then the language,
+    # with character references like &#109; read, so {.language-mermaid} counts too. With a _
+    # in front of the language, that word starts with _.
+    def has_mermaid(word):
+        return "mermaid" in html.unescape(word).lower()
+
+    def plain(match):
+        language = match.group(1)
+        if not has_mermaid(language):
+            # A fence at the end of the word has the next word as its language: in
+            # [^~~~x]:~~~ mermaid the word after the first ~~~ is x]:~~~. The match ends at that
+            # fence, so the _ goes right after it, and then _ is the language of its code block.
+            after = FENCE_AT_END.search(language) and NEXT_WORD.match(text, match.end())
+            if after and has_mermaid(after.group(1)):
+                return match.group() + "_"
+            return match.group()
+        # A fence inside the language can open a code block too: [^~~~x]:~~~mermaid is a footnote
+        # label and then a fence. Each gets a _ without a check of its own, which would read the
+        # rest of the word again for every fence in it.
+        return text[match.start():match.start(1)] + "_" + FENCE_RUN.sub(r"\g<0>_", language)
+
+    return FENCE_LANGUAGE.sub(plain, text)
+
+
 def show_markdown(text):
     """Show an answer, a cached answer or a KB chunk as Markdown, without loading its images.
 
@@ -202,8 +241,14 @@ def show_markdown(text):
     that can't start an image is left as it is, since code would show the backslash (Rust's
     `vec![1]`). So code shows it only where an image could start: before a `](` with no blank
     line between them, or anywhere in a text with a link definition (`[label]: url`).
+
+    A Mermaid diagram loads images too (a node `A@{ img: "https://..." }`), so a code block
+    whose language has mermaid in it, in any case, is shown as its code instead: a `_` goes
+    before the language. A run of 3 or more backticks or tildes counts as a fence wherever it
+    is on its line, so a line of code that looks like one (in a Markdown tutorial) shows the
+    `_` too.
     """
-    st.markdown(escape_images(str(text)))
+    st.markdown(escape_diagrams(escape_images(str(text))))
 
 
 # ------------------------------------------------------------------ sidebar
@@ -525,7 +570,9 @@ def kb_call(method, path, **kwargs):
         detail = resp.json().get("detail")
     except ValueError:
         detail = resp.text
-    st.error(f"HTTP {resp.status_code}: {detail}")
+    # Not as Markdown: an error can repeat what was sent, like the name of a page to delete
+    st.error(f"HTTP {resp.status_code}")
+    st.json(detail) if isinstance(detail, (dict, list)) else st.code(str(detail))
     return None
 
 
