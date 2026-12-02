@@ -10,6 +10,7 @@ import ipaddress
 import json
 import re
 import socket
+import sys
 import textwrap
 import time
 from datetime import datetime, timedelta, timezone
@@ -104,16 +105,60 @@ def test_the_ui_only_listens_on_this_computer(monkeypatch, tmp_path):
     assert all(ipaddress.ip_address(info[4][0]).is_loopback for info in socket.getaddrinfo(address, None))
 
 
-@pytest.mark.parametrize("gemini_timeout", ["120", "300"])
+# Up to the longest GEMINI_TIMEOUT_SECONDS the API takes: Streamlit raises, and draws nothing after
+# the box, if its value is past its maximum
+@pytest.mark.parametrize("gemini_timeout", ["120", "300", str(ask.MAX_TIMEOUT_SECONDS)])
 def test_the_request_timeout_waits_for_the_servers_timeout(monkeypatch, gemini_timeout):
     # as in test_ask_cli.py: up to 5 Gemini calls in a row for one /ask, then a 504
     monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", gemini_timeout)
     monkeypatch.setattr(requests, "request", no_api)
     at = AppTest.from_file(str(UI), default_timeout=30).run()
 
+    assert not at.exception
     [timeout] = [n.value for n in at.number_input if n.label == "Request timeout (s)"]
     assert 5 * float(gemini_timeout) < timeout < float("inf")
+
+
+def longest_wait(monkeypatch):
+    """What ask.py waits for the longest GEMINI_TIMEOUT_SECONDS the API takes."""
+    with monkeypatch.context() as m:
+        m.setenv("GEMINI_TIMEOUT_SECONDS", str(ask.MAX_TIMEOUT_SECONDS))
+        return ask.ask_timeout()
+
+
+def test_the_request_timeout_is_at_most_the_longest_the_api_needs(app, monkeypatch):
+    def connect(*args, timeout, **kwargs):
+        with socket.socket() as sock:
+            sock.settimeout(timeout)  # as requests does, which raises OverflowError past about 9.2e9
+        raise requests.ConnectionError(f"no API at {args[-1]}")
+
+    monkeypatch.setattr(requests, "request", connect)
+    monkeypatch.setattr(requests, "post", connect)
+    [box] = [n for n in app.number_input if n.label == "Request timeout (s)"]
+    box.set_value(10_000_000_000).run()
+    [prompt] = [t for t in app.text_area if t.label == "Prompt"]
+    prompt.input("Explain this code")
+    [send] = [b for b in app.button if b.label == "Send"]
+    send.click().run()
+
+    assert not app.exception
+    assert [e.value for e in app.error] == [
+        "Could not reach the API: no API at http://localhost:8000/ask",
+        "Could not reach the API: no API at http://localhost:8000/kb/pages",  # the Knowledge Hub tab
+    ]
+    [box] = [n for n in app.number_input if n.label == "Request timeout (s)"]
+    assert box.max == longest_wait(monkeypatch)
+
+
+def test_the_request_timeout_has_the_same_bounds_without_ask(monkeypatch):
+    monkeypatch.setitem(sys.modules, "ask", None)  # the UI runs apart from the API's code
+    monkeypatch.setattr(requests, "request", no_api)
+    at = AppTest.from_file(str(UI), default_timeout=30).run()
+
     assert not at.exception
+    [box] = [n for n in at.number_input if n.label == "Request timeout (s)"]
+    # what ask.py waits for the API's default GEMINI_TIMEOUT_SECONDS, and for the longest
+    assert (box.value, box.max) == (ask.ask_timeout(), longest_wait(monkeypatch))
 
 
 def api_calls(source):

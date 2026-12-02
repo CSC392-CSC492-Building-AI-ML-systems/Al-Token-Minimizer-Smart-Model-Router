@@ -24,13 +24,17 @@ try:
 except Exception:
     PIPELINE_NAMES, DEFAULT_PIPELINE = [], ""
 
-# The default request timeout: long enough for the API's 504 when Gemini doesn't answer
+# The default request timeout: long enough for the API's 504 when Gemini doesn't answer. The
+# longest is that wait for the longest GEMINI_TIMEOUT_SECONDS the API takes: requests raises
+# OverflowError, not a RequestException, for a timeout past about 9.2e9 seconds.
 try:
-    from ask import ask_timeout
+    from ask import MAX_TIMEOUT_SECONDS, ask_timeout
 
     DEFAULT_TIMEOUT = ask_timeout()
+    LONGEST_TIMEOUT = 5 * MAX_TIMEOUT_SECONDS + 60  # as ask_timeout works it out
 except Exception:
     DEFAULT_TIMEOUT = 660  # what ask.py works out for the API's default GEMINI_TIMEOUT_SECONDS
+    LONGEST_TIMEOUT = 432_060  # and for its longest, a day
 
 try:
     import db
@@ -262,7 +266,7 @@ def show_markdown(text):
 # ------------------------------------------------------------------ sidebar
 api_url = st.sidebar.text_input("API base URL", "http://localhost:8000").rstrip("/")
 timeout = st.sidebar.number_input(
-    "Request timeout (s)", min_value=5, value=DEFAULT_TIMEOUT,
+    "Request timeout (s)", min_value=5, max_value=LONGEST_TIMEOUT, value=DEFAULT_TIMEOUT,
     help="By default long enough to get the API's timeout error (504) when Gemini doesn't answer: "
     "one /ask can make 5 Gemini calls in a row, each allowed GEMINI_TIMEOUT_SECONDS.",
 )

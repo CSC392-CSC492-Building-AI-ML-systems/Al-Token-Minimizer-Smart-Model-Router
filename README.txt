@@ -80,7 +80,8 @@ and bypasses the response cache. Prefer POST to keep prompts out of URLs.
 ask.py waits long enough to get the 504 when Gemini times out: one request can make
 five Gemini calls in a row (token counts, then the reply), so it allows 5 x
 GEMINI_TIMEOUT_SECONDS plus a minute, reading the setting from the environment or
-.env as the server does. The UI's request timeout starts at the same value.
+.env as the server does. The UI's request timeout starts at the same value, and goes
+up to that wait for the longest GEMINI_TIMEOUT_SECONDS, 432060 seconds.
 
 COMPRESSION LEVELS (CSC-14, CSC-16, CSC-17)
 
