@@ -82,18 +82,53 @@ def test_long_app_cases_put_the_question_before_compactable_code():
             assert len(compress_code_blocks(prompt)) < len(prompt)
 
 
-@pytest.mark.parametrize("case", CASES, ids=[case["id"] for case in CASES])
-def test_a_paraphrase_has_its_questions_semantic_cache_scope(case):
-    # by cache.semantic's own rules (the same code, numbers and operators, among other things).
-    # With another scope the paraphrase misses at any threshold, so its case would check those
-    # rules and not how close its wording is. The system prompt, and in fixed mode the chunks,
-    # are the question's too
+@pytest.fixture(scope="module")
+def real_lookup():
+    """cache.semantic's lookup() itself: a fixture of a wider scope is made before
+    conftest's autouse one swaps it for each test."""
     from cache import semantic
-    from compressor.pipeline import Prompt
 
-    question = Prompt(case["question"], case["system"])
-    paraphrase = Prompt(case["paraphrase"], case["system"])
-    assert semantic._scope(paraphrase, "model") == semantic._scope(question, "model")
+    return semantic.lookup
+
+
+@pytest.fixture(scope="module")
+def semantic_tokenizer():
+    """The embedding model's tokenizer, which lookup() compares tokens with, when
+    it's on this machine, or else one that splits words."""
+    from cache import semantic
+
+    try:
+        from transformers import AutoTokenizer
+
+        return AutoTokenizer.from_pretrained(semantic.EMBEDDING_MODEL, local_files_only=True)
+    except (ImportError, OSError):
+        return lambda text, **kwargs: {"input_ids": text.lower().split()}
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case["id"] for case in CASES])
+def test_a_paraphrase_hits_its_question_at_distance_0(monkeypatch, real_lookup, semantic_tokenizer, case):
+    # A paraphrase passes every check of cache.semantic's lookup() but the distance: it has the
+    # question's scope (the same code, numbers and operators, among other things) and no other
+    # check turns it away (two words trading places around another, say). Otherwise it misses at
+    # any threshold, so its case would check those rules and not how close its wording is. The
+    # system prompt, and in fixed mode the chunks, are the question's too
+    from cache import semantic
+    from compressor.pipeline import Chunk, Prompt
+
+    chunks = (Chunk("A passage the question retrieved.", "page.md#1"),)
+    question = Prompt(case["question"], case["system"], chunks)
+    paraphrase = Prompt(case["paraphrase"], case["system"], chunks)
+    scope = semantic._scope(question, "model")
+    assert semantic._scope(paraphrase, "model") == scope
+
+    stored = [{"prompt": question.text, "response": "the answer", "vector_distance": "0"}]  # as close as can be
+    cache = SimpleNamespace(check=lambda filter_expression, **query: stored if scope in str(filter_expression) else [])
+    monkeypatch.setattr(semantic, "_cache", cache)
+    vectorizer = SimpleNamespace(_client=SimpleNamespace(tokenizer=semantic_tokenizer))  # what _tokens() reads
+    monkeypatch.setattr(semantic, "_vectorizer", vectorizer)
+    monkeypatch.setattr(semantic, "_retry_at", 0.0)
+
+    assert real_lookup(paraphrase, "model") == "the answer"
 
 
 @pytest.mark.parametrize("context_mode", ["fixed", "per-question"])

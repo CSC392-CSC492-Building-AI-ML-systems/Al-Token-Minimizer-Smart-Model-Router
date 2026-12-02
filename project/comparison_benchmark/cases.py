@@ -2,10 +2,12 @@
 
 Add a case to CASES to run the same baseline, proxy, exact-cache, and
 semantic-cache checks for another question and its paraphrase. A paraphrase
-has its question's semantic-cache scope (cache.semantic needs code, numbers and
-operators, among other things, to be the same), so its semantic step is about
-how close the wording is. That's also why the long-app questions say "an error"
-rather than giving its status code.
+passes every check of the semantic cache's lookup() but the distance: it has
+its question's scope (cache.semantic needs code, numbers and operators, among
+other things, to be the same), and no other check turns it away (two words
+trading places around another, say), so its semantic step is about how close
+the wording is. That's also why the long-app questions say "an error" rather
+than giving its status code.
 
 The long-app cases paste a whole FastAPI app (LONG_APP, about 170 lines) after
 the question, the way people ask about their own code, so code compression has
@@ -184,7 +186,7 @@ CASES = (
     {
         "id": "code-heavy-json-endpoint",
         "question": "Show a Python example of a FastAPI POST endpoint that accepts a JSON request body validated with a Pydantic item model.",
-        "paraphrase": "How do I define a Pydantic schema and use it to receive JSON data in a POST route?",
+        "paraphrase": "How do I define a POST route that uses a Pydantic schema to receive JSON data?",
         "expected_evidence": "class Item(BaseModel)",
         "expected_answer_evidence": "BaseModel",
         "system": "Answer with a concise Python code example using only the supplied context.",
