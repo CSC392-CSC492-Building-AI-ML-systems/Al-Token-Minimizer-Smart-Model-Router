@@ -255,8 +255,9 @@ def _question(prompt: Prompt) -> str:
 
 
 def _has_number(text):
-    """Whether `text` has a number: a digit or another number character (½, ²),
-    or a number word (zero to twenty, the tens, hundred, thousand, million, billion)."""
+    """Whether `text` has a number: a digit or any other character Unicode counts
+    as a number (½, ², ①, and CJK numerals such as 一 and 十), or a number word
+    (zero to twenty, the tens, hundred, thousand, million, billion)."""
     return any(char.isnumeric() for char in text) or _NUMBER_WORDS.search(text) is not None
 
 
@@ -276,7 +277,10 @@ def _exact(text):
     y * z" are 0.028 apart, "d[key]" and "d(key)" 0.012, "print('x')" and
     "print(x)" 0.009), and how many negations the rest has (not, no, never,
     n't ...), as "a list is empty" and "a list is not empty" are 0.020 apart.
-    Word order and prefixes are left to _opposite()."""
+    Word order and prefixes are left to _opposite(). Any character Unicode
+    counts as a number makes the rest exact (², ①, and CJK numerals such as 一
+    and 十), so many Chinese questions are only matched exactly: 一 (one) is in
+    many words, like 一个 (a)."""
     blocks = [match.group() for match in _CODE_BLOCK.finditer(text)]
     rest = _CODE_BLOCK.sub(" ", text)
     prose = _INLINE_CODE.sub(" ", rest)

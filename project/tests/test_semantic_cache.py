@@ -871,6 +871,15 @@ def test_scope_ignores_the_question():
     assert semantic._scope(Prompt("a", "sys"), "m") == semantic._scope(Prompt("b", "sys"), "m")
 
 
+def test_a_cjk_numeral_makes_the_question_exact():
+    # "How do I reverse a list in Python?" twice: 一 (one), in 一个 (a), counts as a number
+    first, second = Prompt("如何在Python中反转一个列表？"), Prompt("怎样在Python里反转一个列表？")
+    assert semantic._scope(first, "m") != semantic._scope(second, "m")
+    # without it, the two are compared by meaning
+    first, second = Prompt("如何在Python里反转列表？"), Prompt("怎样在Python中反转列表？")
+    assert semantic._scope(first, "m") == semantic._scope(second, "m")
+
+
 @pytest.mark.parametrize(
     "other",
     [

@@ -251,10 +251,13 @@ the same question about an edited file is a miss. The model also puts some
 questions that need another answer as close as rewordings, so the cache checks
 these itself. Text of more than one line outside the blocks has to be the same
 exactly, as the cache can't tell pasted lines (code, a document, an error) from
-the question, and so does text with a number, in `inline code` too (digits, ½,
-or a word from zero to twenty, the tens, hundred, thousand, million, billion):
-"Should the limit be at least 10?" and "... at most 10?" are 0.017 apart. Such
-a prompt only hits when it's asked again in the same words. Text of one line
+the question, and so does text with a number, in `inline code` too (a digit or
+any other character Unicode counts as a number, like ½, ², ① and Chinese
+numerals such as 一 and 十, or a word from zero to twenty, the tens, hundred,
+thousand, million, billion): "Should the limit be at least 10?" and "... at
+most 10?" are 0.017 apart. Such a prompt only hits when it's asked again in the
+same words, and so do many Chinese questions, as many words have 一 (one) in
+them, like 一个 (a) and 一下 (a bit). Text of one line
 without a number needs the same operators in the same order (+ - * / % ^ = < >
 ! & | ~, brackets, × ÷ ± · ¬ and the other math symbols, a colon followed by
 something other than a space, quote marks other than an apostrophe in a word
