@@ -10,11 +10,12 @@ same model, system prompt, knowledge-base chunks and `settings` (a string for
 anything else that changes the answer, like the compression stages and the
 output limit), so a changed document or system prompt never returns an old
 answer. Pass the prompt from before compression. Code in ``` blocks is left
-out of the embedding and has to be the same exactly, like the chunks, as do
-the numbers and operators in the rest (the model puts 17 + 25 closer to
-17 * 25 than most rewordings are), and all of the rest if it has more than one
-line: lines pasted outside a block (code, a document, an error) can't be told
-from the question. A question over QUESTION_TOKENS without its code blocks is
+out of the embedding and has to be the same exactly, like the chunks, as does
+all of the rest if it has more than one line or a number: lines pasted outside
+a block (code, a document, an error) can't be told from the question, and the
+model puts "at least 10" closer to "at most 10" than most rewordings are.
+Otherwise the operators in the rest have to be the same, in the same order.
+A question over QUESTION_TOKENS without its code blocks is
 neither stored nor looked up: pasted text that long outweighs the question in
 the embedding, so another question about the same text would match it. A paste
 on the question's own line counts as question.
@@ -68,7 +69,13 @@ RETRY_SECONDS = 30  # how long lookups and stores skip a Redis that didn't conne
 # it, or to the end of the text.
 _CODE_BLOCK = re.compile(r"^[ \t]*(`{3,})[^`\n]*$.*?(?:^[ \t]*\1`*[ \t\r]*$|\Z)", re.MULTILINE | re.DOTALL)
 _INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
-_NUMBERS_AND_OPERATORS = re.compile(r"\d+(?:\.\d+)?|[-+*/%^=<>!&|~]")
+_OPERATORS = re.compile(r"[-+*/%^=<>!&|~]")
+_NUMBER_WORDS = re.compile(
+    r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen"
+    r"|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million"
+    r"|billion)\b",
+    re.IGNORECASE,
+)
 
 _cache = None
 _vectorizer = None  # kept apart from _cache, so a failed Redis connection doesn't reload the model
@@ -208,19 +215,29 @@ def _question(prompt: Prompt) -> str:
     return " ".join(_CODE_BLOCK.sub(" ", prompt.text).split())
 
 
+def _has_number(text):
+    """Whether `text` has a number: a digit or another number character (½, ²),
+    or a number word (zero to twenty, the tens, hundred, thousand, million, billion)."""
+    return any(char.isnumeric() for char in text) or _NUMBER_WORDS.search(text) is not None
+
+
 def _exact(text):
-    """The parts of `text` a hit needs letter for letter: its code blocks and
-    `inline code`, the numbers and operators in the rest, as the model barely
-    tells them apart ("What does print(2+3) output?" and print(2*3) are 0.021
-    apart), and the rest itself if it has more than one line: lines outside a
-    block may be pasted (code, a document, an error), which the cache can't
-    tell from the question, and a shared paste outweighs the question."""
+    """The parts of `text` a hit needs letter for letter: its code blocks, and
+    the rest itself if it has more than one line or a number, also in `inline
+    code`. Lines outside a block may be pasted (code, a document, an error),
+    which the cache can't tell from the question, and a shared paste outweighs
+    the question; and the model barely sees what changes around a number
+    ("Should the limit be at least 10?" and "... at most 10?" are 0.017 apart,
+    the same with ten 0.018). Otherwise its `inline code` and the operators in
+    the rest, in the same order."""
     blocks = [match.group() for match in _CODE_BLOCK.finditer(text)]
     rest = _CODE_BLOCK.sub(" ", text)
-    inline = [match.group() for match in _INLINE_CODE.finditer(rest)]
+    prose = _INLINE_CODE.sub(" ", rest)
     lines = [line for line in rest.splitlines() if line.strip()]
-    numbers = _NUMBERS_AND_OPERATORS.findall(_INLINE_CODE.sub(" ", rest))
-    return [blocks, inline, numbers, rest if len(lines) > 1 else None]
+    if len(lines) > 1 or _has_number(rest):
+        return [blocks, rest]
+    inline = [match.group() for match in _INLINE_CODE.finditer(rest)]
+    return [blocks, inline, _OPERATORS.findall(prose)]
 
 
 def _tokens(text):
@@ -360,8 +377,8 @@ def _cli_list(args):
         )
     print(
         f"\n{len(entries)} entr{'y' if len(entries) == 1 else 'ies'} shown. "
-        "Same scope = same model, settings, system prompt, chunks, code, numbers and operators "
-        "(and all the text, if it has more than one line)."
+        "Same scope = same model, settings, system prompt, chunks, code and operators "
+        "(and all the text, if it has more than one line or a number)."
     )
 
 

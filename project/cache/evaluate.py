@@ -11,8 +11,9 @@ reusing the cached answer for the new question would be correct:
 Questions are embedded with the cache's own model and compared by cosine
 distance, as Redis does, so this needs the embedding model but not Redis or
 Gemini. A case is a hit when the distance is at or under the threshold. Like
-the cache, two questions with different numbers or operators never hit: their
-distance shows as inf (null in --json, as JSON has no infinity).
+the cache, two questions with other operators, or with a number and other
+words, never hit: their distance shows as inf (null in --json, as JSON has no
+infinity).
 
     hit rate        share of "should hit" cases that hit (higher saves more)
     false hit rate  share of "should not hit" cases that hit (each one returns
@@ -93,8 +94,8 @@ def cosine_distance(a, b):
 def distances(embed_many, cases):
     """The distance between the two questions of every case, in order.
     Questions are normalized the way the cache does before embedding, and two
-    that differ where the cache needs the same text (numbers and operators,
-    code, text of more than one line) are inf apart."""
+    that differ where the cache needs the same text (code, operators, all of
+    a text with more than one line or a number) are inf apart."""
     from cache.semantic import _exact, _question
     from compressor.pipeline import Prompt
 

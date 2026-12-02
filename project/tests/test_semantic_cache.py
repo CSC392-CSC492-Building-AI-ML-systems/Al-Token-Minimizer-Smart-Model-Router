@@ -322,14 +322,70 @@ def test_a_stored_answer_is_found(redis_cache):
 
 @pytest.mark.parametrize(
     "then",
-    ["What is 17 * 25? Reply with only the number.", "What is 17 + 26? Reply with only the number."],
+    [
+        "In SQL, how do I select the users whose created_at < updated_at?",
+        "In SQL, how do I select the users whose created_at >= updated_at?",
+        "In SQL, how do I select the users whose created_at != updated_at?",
+    ],
 )
-def test_a_question_with_other_numbers_or_operators_is_a_miss(redis_cache, then):
-    # bge-small puts 17 + 25 and 17 * 25 0.009 apart, closer than most rewordings
-    real_store(Prompt("What is 17 + 25? Reply with only the number."), "m", "", "42")
+def test_a_question_with_other_operators_is_a_miss(redis_cache, then):
+    # No number here, so only the operators tell these apart: bge-small puts
+    # them 0.002 to 0.015 from the stored question, closer than most rewordings
+    real_store(Prompt("In SQL, how do I select the users whose created_at > updated_at?"), "m", "", "the answer")
 
     assert real_lookup(Prompt(then), "m") is None
-    assert real_lookup(Prompt("What's 17 + 25? Reply with just the number."), "m") == "42"
+    assert real_lookup(Prompt("How do I select, in SQL, the users whose created_at > updated_at?"), "m") == "the answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
+        # bge-small puts these 0.009 to 0.042 apart, about as close as rewordings
+        ("What is 17 + 25? Reply with only the number.", "What is 17 * 25? Reply with only the number."),
+        ("What is 17 + 25? Reply with only the number.", "What is 17 + 26? Reply with only the number."),
+        ("What is (2 + 3) * 4? Reply with only the number.", "What is 2 + 3 * 4? Reply with only the number."),
+        ("Should the limit be at least 10?", "Should the limit be at most 10?"),
+        ("Should the timeout be greater than 0?", "Should the timeout be less than 0?"),
+        ("Is 17 bigger than 25?", "Is 17 smaller than 25?"),
+        ("Should the limit be at least ten?", "Should the limit be at most ten?"),
+        ("Should the limit be at least ½?", "Should the limit be at most ½?"),
+        ("Should the limit be at least thirty?", "Should the limit be at most thirty?"),
+        ("Should a page show at least a hundred rows?", "Should a page show at most a hundred rows?"),
+        ("Should the limit be at least Ten?", "Should the limit be at most Ten?"),
+        # in inline code too, also in a name
+        ("Should the limit be at least `10`?", "Should the limit be at most `10`?"),
+        ("Should `max_length` be greater than `0`?", "Should `max_length` be less than `0`?"),
+        ("Should I set `limit=10` or higher?", "Should I set `limit=10` or lower?"),
+        ("Is `int32` bigger than `int64`?", "Is `int32` smaller than `int64`?"),
+        # a rewording that keeps the number misses too
+        ("What is 17 + 25? Reply with only the number.", "What's 17 + 25? Reply with just the number."),
+    ],
+)
+def test_a_question_with_a_number_has_to_be_the_same_exactly(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the first answer")
+
+    assert real_lookup(Prompt(then), "m") is None
+    assert real_lookup(Prompt(asked), "m") == "the first answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
+        # cache.evaluate's rewordings that hit at 0.04 with bge-small
+        ("How do I reset my password?", "how can I reset my password"),
+        ("How do I enable CORS in FastAPI?", "How can I turn on CORS for my FastAPI app?"),
+        ("How do I reverse a list in Python?", "What's the way to reverse a Python list?"),
+        ("Explain what a Python decorator is.", "What is a decorator in Python?"),
+        ("How do I install FastAPI?", "What's the command to install FastAPI?"),
+        ("How do I give a query parameter a default value?", "How do I set a default for a query parameter?"),
+        # inline code without a number is compared by meaning
+        ("In Python, what does `print(x)` print?", "In Python, what does `print(x)` output?"),
+    ],
+)
+def test_rewordings_still_hit(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the answer")
+
+    assert real_lookup(Prompt(then), "m") == "the answer"
 
 
 def test_a_question_over_question_tokens_is_not_cached(redis_cache):
@@ -395,7 +451,7 @@ def test_a_question_that_differs_only_where_the_model_cant_see_is_a_miss(redis_c
             "What does this print?\n```python\nfor i in range(3):\n    x = i\n    print(x)\n```",
             "What does this code print?\n```python\nfor i in range(3):\n    x = i\nprint(x)\n```",
         ),
-        ("In Python, what does `print(True and 1)` print?", "In Python, what does `print(true and 1)` output?"),
+        ("In Python, what does `print(True and x)` print?", "In Python, what does `print(true and x)` output?"),
     ],
 )
 def test_code_has_to_be_the_same_text_exactly(redis_cache, asked, then):
@@ -409,7 +465,8 @@ def test_code_has_to_be_the_same_text_exactly(redis_cache, asked, then):
     ("asked", "then"),
     [
         # Text pasted outside a block outweighs the question in the embedding: with
-        # bge-small these are 0.029, 0.016 and 0.016 apart, under the 0.04 threshold
+        # bge-small these are 0.029, 0.016 and 0.016 apart, under the 0.04 threshold.
+        # None has a number, which would make the text exact by itself
         (
             "def area(r):\n    return math.pi * r * r\n\nWhat does this return?",
             "def area(r):\n    return math.pi * r * r\n\nWhat does this raise?",

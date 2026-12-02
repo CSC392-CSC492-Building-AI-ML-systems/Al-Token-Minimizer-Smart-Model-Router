@@ -42,12 +42,17 @@ def test_distances_normalize_whitespace_like_the_cache():
     assert seen == ["How do I reset it?", "reset"]
 
 
-def test_questions_with_other_numbers_or_operators_never_hit_like_in_the_cache():
+def test_questions_with_a_number_or_other_operators_never_hit_like_in_the_cache():
     def embed_many(texts):
         return [[1.0, 0.0] for _ in texts]  # all the same meaning
 
-    cases = [("What is 17 + 25?", "What is 17 * 25?"), ("What is 17 + 25?", "What's 17 + 25?")]
-    assert evaluate.distances(embed_many, cases) == [math.inf, 0]
+    cases = [
+        ("What is 17 + 25?", "What is 17 * 25?"),
+        ("What is 17 + 25?", "What's 17 + 25?"),  # a number: only the same words hit
+        ("What is x + y?", "What is x * y?"),
+        ("What is x + y?", "What's x + y?"),
+    ]
+    assert evaluate.distances(embed_many, cases) == [math.inf, math.inf, math.inf, 0]
 
 
 def test_evaluate_lists_misses_and_wrong_hits(monkeypatch):
