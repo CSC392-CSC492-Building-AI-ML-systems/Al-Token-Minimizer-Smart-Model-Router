@@ -414,6 +414,28 @@ def test_quote_marks_have_to_be_the_same_too(redis_cache, asked, then):
 @pytest.mark.parametrize(
     ("asked", "then"),
     [
+        # bge-small puts these 0.009 to 0.032 apart, under the 0.04 threshold
+        ("How do I check if a list is empty?", "How do I check if a list is not empty?"),
+        ("How do I check if a list is empty?", "How do I check if a list is NOT empty?"),
+        ("How do I check if a value is null?", "How do I check if a value is not null?"),
+        ("How do I check if a key exists in a dict?", "How do I check if a key doesn't exist in a dict?"),
+        ("How do I check if a key exists in a dict?", "How do I check if a key doesn’t exist in a dict?"),
+        ("Can I call an async function from sync code?", "Can't I call an async function from sync code?"),
+        ("Is there a limit on the request size?", "Is there no limit on the request size?"),
+        ("Does the client ever retry a request?", "Does the client never retry a request?"),
+        ("Does the endpoint return anything?", "Does the endpoint return nothing?"),
+    ],
+)
+def test_a_question_with_another_number_of_negations_is_a_miss(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the first answer")
+
+    assert real_lookup(Prompt(then), "m") is None
+    assert real_lookup(Prompt(asked), "m") == "the first answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
         # cache.evaluate's rewordings that hit at 0.04 with bge-small
         ("How do I reset my password?", "how can I reset my password"),
         ("How do I enable CORS in FastAPI?", "How can I turn on CORS for my FastAPI app?"),
@@ -428,6 +450,9 @@ def test_quote_marks_have_to_be_the_same_too(redis_cache, asked, then):
         # the same operators in another letter case, or with curly quotes
         ("What is x Plus y?", "what is x plus y"),
         ("What is the type of 'True' in Python?", "What is the type of ‘True’ in Python?"),
+        # as many negations, spelled otherwise
+        ("Why doesn't my test pass?", "Why does my test not pass?"),
+        ("Why isn't my test passing?", "Why is my test not passing?"),
     ],
 )
 def test_rewordings_still_hit(redis_cache, asked, then):

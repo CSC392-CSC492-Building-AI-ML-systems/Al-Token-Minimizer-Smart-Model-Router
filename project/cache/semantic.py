@@ -16,7 +16,8 @@ a block (code, a document, an error) can't be told from the question, and the
 model puts "at least 10" closer to "at most 10" than most rewordings are.
 Otherwise the operators in the rest (symbols, brackets, quote marks, words
 like plus) have to be the same, in the same order, as the model barely tells
-"(x + y) * z" from "x + y * z" either.
+"(x + y) * z" from "x + y * z" either, and the rest needs as many negations
+(not, no, never, n't ...): "is empty" and "is not empty" are as close.
 A question over QUESTION_TOKENS without its code blocks is
 neither stored nor looked up: pasted text that long outweighs the question in
 the embedding, so another question about the same text would match it. A paste
@@ -84,6 +85,9 @@ _NUMBER_WORDS = re.compile(
     r"|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million"
     r"|billion)\b",
     re.IGNORECASE,
+)
+_NEGATIONS = re.compile(
+    r"\b(?:not|no|never|none|nothing|nobody|nowhere|neither|nor|without|cannot|non)\b|n['’]t\b", re.IGNORECASE
 )
 
 _cache = None
@@ -237,13 +241,15 @@ def _exact(text):
     which the cache can't tell from the question, and a shared paste outweighs
     the question; and the model barely sees what changes around a number
     ("Should the limit be at least 10?" and "... at most 10?" are 0.017 apart,
-    the same with ten 0.018). Otherwise its `inline code` and the operators in
+    the same with ten 0.018). Otherwise its `inline code`, the operators in
     the rest, in the same order: symbols, brackets, quote marks other than an
     apostrophe in a word (a curly one counts as the straight one), a colon with
     no space after it and the words plus, minus, times, multiplied, divided,
     modulo, squared and cubed, which the model barely tells apart either
     ("(x + y) * z" and "x + y * z" are 0.028 apart, "d[key]" and "d(key)"
-    0.012, "print('x')" and "print(x)" 0.009)."""
+    0.012, "print('x')" and "print(x)" 0.009), and how many negations the rest
+    has (not, no, never, n't ...), as "a list is empty" and "a list is not
+    empty" are 0.020 apart."""
     blocks = [match.group() for match in _CODE_BLOCK.finditer(text)]
     rest = _CODE_BLOCK.sub(" ", text)
     prose = _INLINE_CODE.sub(" ", rest)
@@ -252,7 +258,7 @@ def _exact(text):
         return [blocks, rest]
     inline = [match.group() for match in _INLINE_CODE.finditer(rest)]
     operators = [operator.casefold().translate(_STRAIGHT_QUOTES) for operator in _OPERATORS.findall(prose)]
-    return [blocks, inline, operators]
+    return [blocks, inline, operators, len(_NEGATIONS.findall(prose))]
 
 
 def _tokens(text):
@@ -392,7 +398,7 @@ def _cli_list(args):
         )
     print(
         f"\n{len(entries)} entr{'y' if len(entries) == 1 else 'ies'} shown. "
-        "Same scope = same model, settings, system prompt, chunks, code and operators "
+        "Same scope = same model, settings, system prompt, chunks, code, operators and number of negations "
         "(and all the text, if it has more than one line or a number)."
     )
 
