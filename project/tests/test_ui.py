@@ -8,6 +8,7 @@ Run from the project folder:
 import ast
 import ipaddress
 import json
+import os
 import re
 import socket
 import sys
@@ -186,21 +187,19 @@ def api_calls(source):
     return calls
 
 
-def api_routes(source):
-    """The method and path of each route in `source`, with {} for a parameter in the path."""
-    routes = []
-    for node in ast.walk(ast.parse(source)):
-        for decorator in getattr(node, "decorator_list", []):
-            name = ast.unparse(getattr(decorator, "func", decorator))
-            if name in ("app.get", "app.post", "app.put", "app.patch", "app.delete"):
-                path = re.sub(r"\{[^}]*\}", "{}", decorator.args[0].value)
-                routes.append((name.removeprefix("app.").upper(), path))
-    return routes
+def api_routes():
+    """The method and path of each route the API serves, with {} for a parameter in the path:
+    FastAPI's own table, however main.py adds a route."""
+    os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs one at import
+    import main
+
+    return {(method, re.sub(r"\{[^}]*\}", "{}", route.path))
+            for route in main.app.routes for method in getattr(route, "methods", None) or ()}
 
 
 def test_the_ui_only_calls_routes_the_api_has():
     calls = api_calls(UI.read_text())
-    routes = api_routes((UI.parent / "main.py").read_text())
+    routes = api_routes()
 
     assert {("POST", "/ask"), ("DELETE", "/cache/key/{}"), ("DELETE", "/kb/pages/{}")} <= set(calls)
     assert [call for call in calls if call not in routes] == []
@@ -387,13 +386,14 @@ LONG_REFERENCE = "&#" + "1" * 5000 + ";"
     ("~~~&#0000109;ermaid", "~~~_&#0000109;ermaid"),
     ("~~~&#x00006d;ermaid", "~~~_&#x00006d;ermaid"),
     ("~~~&#00000109;ermaid", "~~~&#00000109;ermaid"),
+    ("~~~&#x000006d;ermaid", "~~~&#x000006d;ermaid"),
     ("~~~&#109ermaid", "~~~&#109ermaid"),
     (f"~~~{LONG_REFERENCE}", f"~~~{LONG_REFERENCE}"),
     (f"~~~{LONG_REFERENCE}{{.language-mermaid}}", f"~~~_{LONG_REFERENCE}{{.language-mermaid}}"),
     # the word after a fence at the end of a footnote label
     (f"[^~~~x]:~~~ {LONG_REFERENCE}", f"[^~~~x]:~~~ {LONG_REFERENCE}"),
     (f"[^~~~x]:~~~ {LONG_REFERENCE}{{.language-mermaid}}", f"[^~~~x]:~~~_ {LONG_REFERENCE}{{.language-mermaid}}"),
-], ids=["hex", "upper-case-hex", "7-digits", "6-hex-digits", "8-digits", "no-semicolon", "5000-digits",
+], ids=["hex", "upper-case-hex", "7-digits", "6-hex-digits", "8-digits", "7-hex-digits", "no-semicolon", "5000-digits",
         "5000-digits-then-a-class-name", "5000-digits-after-a-footnote-label",
         "5000-digits-then-a-class-name-after-a-footnote-label"])
 def test_a_language_has_its_character_references_read_as_markdown_reads_them(
