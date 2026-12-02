@@ -164,7 +164,7 @@ def test_context_modes_record_paraphrase_context_and_allow_semantic_miss(
 
     def direct_answer(client, model, question, system, context, system_instruction=None, case_id=None):
         direct_contexts.append(
-            (question, tuple(chunk.source for chunk in context), system_instruction)
+            (question, tuple(chunk.source for chunk in context), system_instruction, case_id)
         )
         return {
             "text": answer_text,
@@ -230,10 +230,11 @@ def test_context_modes_record_paraphrase_context_and_allow_semantic_miss(
     else:
         assert retrieved_questions == ["original question"]
         paraphrase_source = "original question"
+    # each direct call names the case, for the message of a reply Gemini didn't finish
     assert direct_contexts == [
-        ("original question", ("original question",), "Use context.\n\nlimit 32"),
-        ("original question", ("original question",), "Use context.\n\nlimit 32"),
-        ("similar question", (paraphrase_source,), "Use context.\n\nlimit 32"),
+        ("original question", ("original question",), "Use context.\n\nlimit 32", "sample"),
+        ("original question", ("original question",), "Use context.\n\nlimit 32", "sample"),
+        ("similar question", (paraphrase_source,), "Use context.\n\nlimit 32", "sample"),
     ]
     assert result["passage_ids"] == ["original question"]
     assert result["paraphrase_passage_ids"] == [paraphrase_source]
@@ -792,6 +793,29 @@ def test_a_completed_direct_answer_given_as_a_dict_is_the_baseline(proxy, monkey
     def create(**kwargs):
         direct_calls.append(kwargs)
         return {**vars(answer), "usage": vars(answer.usage)}
+
+    direct = SimpleNamespace(interactions=SimpleNamespace(create=create))
+
+    result = benchmark_run.run_case(SAMPLE_CASE, direct, main.MODEL, "semantic", {"kb_version": "v1"}, client, main)
+
+    assert result["baseline_output"] == "retrieval proof"
+    assert result["net_comparison"]["baseline_usage"]["total_tokens"] == 3 * 15
+    assert len(direct_calls) == 3  # a try for each answer
+
+
+@pytest.mark.parametrize("as_dict", [False, True], ids=["typed", "dict"])
+def test_a_completed_direct_answer_with_an_empty_error_list_is_the_baseline(proxy, monkeypatch, as_dict):
+    # "errors": [] lists no errors, as gemini_parse.fill_from_interaction reads it for the proxy
+    client, main = proxy
+    monkeypatch.setattr(benchmark_run.time, "sleep", lambda seconds: pytest.fail("waited"))
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: reply("retrieval proof"))
+    direct_calls = []
+
+    def create(**kwargs):
+        direct_calls.append(kwargs)
+        answer = reply("retrieval proof")
+        answer.errors = []
+        return {**vars(answer), "usage": vars(answer.usage)} if as_dict else answer
 
     direct = SimpleNamespace(interactions=SimpleNamespace(create=create))
 
