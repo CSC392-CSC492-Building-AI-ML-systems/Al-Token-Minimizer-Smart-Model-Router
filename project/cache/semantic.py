@@ -36,7 +36,10 @@ on the question's own line counts as question, and so does `inline code`,
 which has to be the same exactly too.
 The model doesn't see letter case, accents or spacing either, so a question
 that differs from the stored one only in those (an indented line of code, True
-vs true) is a miss.
+vs true) is a miss. So is one with a word that looks like code in another
+letter case, after other changes too (tar -C and tar -c, %M and %m, os.Path and
+os.path), but plain words are compared without their case, as rewordings change
+it (How and how): a bare True for true, or String for string, still hits then.
 
 Needs Redis Stack running (docker compose up -d in this folder). REDIS_URL in
 .env points somewhere else; the default is redis://localhost:6379. When Redis
@@ -105,6 +108,11 @@ _NEGATIONS = re.compile(
     r"\b(?:not|no|never|none|nothing|nobody|nowhere|neither|nor|without|cannot|non)\b|n['’]t\b", re.IGNORECASE
 )
 _WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
+_WORD_ENDS = ".,;:!?'\"‘’“”"  # sentence punctuation and quote marks, left out of _code_words()
+_POSSESSIVE = re.compile(r"['’]s$", re.IGNORECASE)  # the 's of os.Path's, left out too
+# A symbol other than (, [ and {, then a letter: -C, +x, \d, %m, $HOME,
+# @Override, _private. Only ASCII ones, as ¿ and « start words of prose.
+_SIGIL = re.compile(r"[-+\\%$@#&*~/^=<>|`_][^\W\d_]")
 # Words that rewordings move ("Is it ...?" and "It is ..."), so they don't count
 # as swapped (but a and i do with another word of one letter: see _free()):
 # articles, forms of be, do and have, modals, wh-words, pronouns, and this,
@@ -360,6 +368,43 @@ def _opposite(asked, question):
     )
 
 
+def _code_words(text):
+    """The words of `text` that look like code, by their casefolded form, each
+    with the letter cases `text` writes it in. A word is what's between spaces,
+    less the sentence punctuation and quote marks at its ends (not brackets)
+    and an 's (os.Path's), and it looks like code when it starts with a symbol
+    other than (, [ or { and then a letter (see _SIGIL: -C, +x, %m, $HOME,
+    @Override) or has a character other than a letter, a digit or an
+    apostrophe inside it (--help, print(True), os.Path, my_Var, String[]). A
+    symbol only at its end doesn't count, as C# and c# are the same language,
+    though a* and A* in a regex aren't."""
+    words = {}
+    for piece in text.split():
+        word = _POSSESSIVE.sub("", piece.strip(_WORD_ENDS))
+        if _SIGIL.match(word) or any(not char.isalnum() and char not in "'’" for char in word[1:-1]):
+            words.setdefault(word.casefold(), set()).add(word)
+    return words
+
+
+def _other_case(asked, question):
+    """Whether a word that looks like code (see _code_words()) is in both
+    questions, but in a letter case only one of them writes it in. In code the
+    case can change the answer (tar -C and -c, git log -S and -s, %M and %m),
+    the model doesn't see it, and lookup() checks the tokens only for questions
+    that differ in nothing else: "What does tar -C do?" and "What does tar -c
+    do", with no question mark, are 0.004 apart, "What does %M mean in
+    strftime?" and "What does %m mean in strftime" 0.002, "What does
+    print(True) print in Python?" and "In Python, what does print(true)
+    output?" 0.021, "What does grep -i do?" and "What does the grep -I option
+    do?" 0.039. A question with both forms ("tar -C and tar -c") still finds
+    one with the same two, in any order. Plain words are left out, as
+    rewordings change their case (How and how, a word moved to the front), so
+    a bare True for true still hits after another change ("Is True a keyword
+    in Python?" and "In Python, is true a keyword?", 0.004)."""
+    words_a, words_b = _code_words(asked), _code_words(question)
+    return any(words_a[word] != words_b[word] for word in words_a.keys() & words_b.keys())
+
+
 def _tokens(text):
     """The token ids the embedding model reads for `text`, its start and end
     marks included, up to one more than QUESTION_TOKENS."""
@@ -424,7 +469,7 @@ def lookup(prompt: Prompt, model: str, settings: str = "") -> str | None:
         # or spacing, which it can't see, and these can change the answer
         # (indented code, True vs true).
         return None
-    if _opposite(asked, question):
+    if _opposite(asked, question) or _other_case(asked, question):
         return None
     return hits[0]["response"]
 
@@ -516,7 +561,7 @@ def _cli_check(args):
     threshold = _distance_threshold()
     print(
         f"Closest entries to {question!r} (a hit needs distance <= {threshold}, the same scope, "
-        "and no words swapped, negative prefix or and swapped for or):\n"
+        "no words swapped, negative prefix or and swapped for or, and code in the same letter case):\n"
     )
     print(f"{'distance':>8}  {'':<6}  {'scope':<8}  {'prompt':<50}  response")
     for hit in hits:

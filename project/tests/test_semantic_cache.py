@@ -642,6 +642,67 @@ def test_a_question_that_differs_only_where_the_model_cant_see_is_a_miss(redis_c
 @pytest.mark.parametrize(
     ("asked", "then"),
     [
+        # Another change too, so the model doesn't read them the same, but bge-small
+        # puts these 0.002 to 0.039 apart, under the 0.04 threshold
+        ("What does tar -C do?", "What does tar -c do"),
+        ("What does print(True) print in Python?", "In Python, what does print(true) output?"),
+        ("What does git log -S do?", "What does git log -s do"),
+        ("What does grep -i do?", "What does the grep -I option do?"),
+        ("What does chmod +X do?", "what does chmod +x do"),
+        ("What is os.Path in Python?", "In Python, what is os.path?"),
+        ("What is my_Var in this script?", "In this script, what is my_var?"),
+        ("What does String[] mean in Java?", "In Java, what does string[] mean?"),
+        # other symbols before the letters
+        (r"What does \d match in a regex?", r"What does \D match in a regex"),
+        ("What does %M mean in strftime?", "What does %m mean in strftime"),
+        ("What does $HOME contain in bash?", "In bash, what does $home contain?"),
+        ("What does @Override do in Java?", "In Java, what does @override do?"),
+        ("What does #include do in C?", "In C, what does #Include do?"),
+        ("What is _Private in this class?", "In this class, what is _private?"),
+        # with an 's
+        ("Explain os.Path's role.", "Explain the role os.path plays."),
+        ("What is tar -C's argument?", "what is the argument of tar -c"),
+    ],
+)
+def test_code_in_another_letter_case_is_a_miss(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the first answer")
+
+    assert real_lookup(Prompt(then), "m") is None
+    assert real_lookup(Prompt(asked), "m") == "the first answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
+        # bge-small puts these 0.002 to 0.021 apart, under the 0.04 threshold, with
+        # plain words in another case, a phrase moved to the front or an 's reworded
+        ("What does tar -C do?", "what does tar -C do"),
+        ("In Python, how do I reverse a list?", "how do i reverse a list in python"),
+        ("In Python, what does print(x) output?", "What does print(x) output in Python?"),
+        ("How do I use os.path.join in Python?", "In Python, how do I use os.path.join?"),
+        (r"What does \d match in a regex?", r"In a regex, what does \d match?"),
+        ("What does %m mean in strftime?", "In strftime, what does %m mean?"),
+        ("What does $HOME contain in bash?", "In bash, what does $HOME contain?"),
+        ("What does @Override do in Java?", "In Java, what does @Override do?"),
+        ("What does #include do in C?", "In C, what does #include do?"),
+        ("Explain os.Path's role.", "Explain the role os.Path plays."),
+        ("What is tar -C's argument?", "what is the argument of tar -C"),
+        # the same two forms of a flag, in another order
+        ("What is the difference between tar -C and tar -c?", "How do tar -c and tar -C differ?"),
+        # ¿ isn't a symbol of code, and one only at the end of a word doesn't count
+        ("¿Cómo invierto una lista en Python?", "En Python, ¿cómo invierto una lista?"),
+        ("How do I read a file in C#?", "how to read a file in c#"),
+    ],
+)
+def test_a_rewording_that_keeps_the_letter_case_of_its_code_still_hits(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the answer")
+
+    assert real_lookup(Prompt(then), "m") == "the answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
         # as above, but reworded too, so the model doesn't read them the same
         (
             "What does this print?\n```python\nfor i in range(3):\n    x = i\n    print(x)\n```",

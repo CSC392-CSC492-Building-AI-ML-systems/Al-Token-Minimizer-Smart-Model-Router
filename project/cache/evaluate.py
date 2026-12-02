@@ -13,8 +13,8 @@ distance, as Redis does, so this needs the embedding model but not Redis or
 Gemini. A case is a hit when the distance is at or under the threshold. Two
 questions the cache turns away whatever their distance (other code, operators
 or negations, other words around a number, two words swapped, a word with a
-negative prefix, and for or) never hit: their distance shows as inf (null in
---json, as JSON has no infinity).
+negative prefix, and for or, code in another letter case) never hit: their
+distance shows as inf (null in --json, as JSON has no infinity).
 
     hit rate        share of "should hit" cases that hit (higher saves more)
     false hit rate  share of "should not hit" cases that hit (each one returns
@@ -123,16 +123,18 @@ def cosine_distance(a, b):
 def distances(embed_many, cases):
     """The distance between the two questions of every case, in order.
     Questions are normalized the way the cache does before embedding, and two
-    the cache turns away whatever their distance, as their scopes differ or
-    one may ask the opposite of the other, are inf apart."""
-    from cache.semantic import _opposite, _question, _scope
+    the cache turns away whatever their distance, as their scopes differ, one
+    may ask the opposite of the other or has code of the other in another
+    letter case, are inf apart."""
+    from cache.semantic import _opposite, _other_case, _question, _scope
     from compressor.pipeline import Prompt
 
     questions = [_question(Prompt(text)) for pair in cases for text in pair]
     vectors = embed_many(questions)
     result = []
     for i, (a, b) in enumerate(cases):
-        if _scope(Prompt(a), "") != _scope(Prompt(b), "") or _opposite(questions[2 * i], questions[2 * i + 1]):
+        asked, question = questions[2 * i], questions[2 * i + 1]
+        if _scope(Prompt(a), "") != _scope(Prompt(b), "") or _opposite(asked, question) or _other_case(asked, question):
             result.append(math.inf)
         else:
             result.append(cosine_distance(vectors[2 * i], vectors[2 * i + 1]))

@@ -305,7 +305,19 @@ can still match. `inline code` has to be the same exactly, but it still counts
 as part of the question, so two questions about the same inline paste without
 a number can match too: a paste goes in a ``` block. The model doesn't see
 letter case, accents or spacing either, so a question that differs from a
-stored one only in those (indentation in code, True vs true) is a miss.
+stored one only in those (indentation in code, True vs true) is a miss. So is
+one with a word that looks like code in another letter case, even with other
+changes ("What does tar -C do?" and "What does tar -c do", with no question
+mark, are 0.004 apart). A word looks like code when it starts with a symbol
+other than (, [ or { and then a letter (-C, +x, \d, %m, $HOME, @Override) or
+has a character other than a letter, a digit or an apostrophe inside it
+(--help, print(True), os.Path, my_var, String[]), not counting the
+punctuation and quote marks at its ends or an 's. A rewording that writes
+such a word in another case misses too ("Node.js" and "node.js"), but plain
+words are compared without their case, as rewordings change it (How and how).
+Words with a symbol only at their end are too, so C# and c# match, but so do
+a* and A* in a regex ("In a regex, what does a* match?" and "What does A* match
+in a regex?", 0.004).
 cache="refresh" skips the lookup and stores the new answer, cache="off" skips
 both. Hits have cache_status hit and cache_hit "semantic" (exact hits: "exact").
 The answer is stored after the reply is sent, so until that's done (usually
@@ -347,7 +359,9 @@ finds 1 and still answers 3 wrongly, 0.06 finds 7 but answers 6 wrongly, 0.1
 finds 12 but answers 11 wrongly. The 4 are words swapped for their opposite
 with no shared root (true and false, faster and slower, safe and dangerous, the
 same and different), which no check catches. The checks miss other kinds too,
-which cache.evaluate doesn't have: opposites that share a root but aren't a
+which cache.evaluate doesn't have: a plain word in another letter case after
+another change (String and string, or "Is True a keyword in Python?" and "In
+Python, is true a keyword?", 0.004), opposites that share a root but aren't a
 word and that word with a negative prefix (inbound and outbound, 0.028), a
 negation without its apostrophe or not in the list (isnt, cant, hardly: 0.017
 to 0.032), an amount that isn't a number, changed or with other words around

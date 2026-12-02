@@ -57,9 +57,11 @@ def test_questions_the_cache_turns_away_never_hit_like_in_the_cache():
         ("Is FastAPI thread safe?", "Is FastAPI thread unsafe?"),
         ("In Python, how do I reverse a list?", "How do I reverse a list in Python?"),
         ("How do I select users who are admins and active?", "How do I select users who are admins or active?"),
+        ("What does tar -C do?", "What does tar -c do"),
+        ("What does tar -C do?", "what does tar -C do"),
     ]
     assert evaluate.distances(embed_many, cases) == [
-        math.inf, math.inf, math.inf, 0, math.inf, math.inf, math.inf, 0, math.inf
+        math.inf, math.inf, math.inf, 0, math.inf, math.inf, math.inf, 0, math.inf, math.inf, 0
     ]
 
 
