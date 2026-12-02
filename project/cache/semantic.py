@@ -20,13 +20,13 @@ like plus) have to be the same, in the same order, as the model barely tells
 (not, no, never, n't ...): "is empty" and "is not empty" are as close.
 A hit is turned away, too, when it may ask the opposite: when two words trade
 places around another ("Is Python faster than Java?" and "Is Java faster than
-Python?"), or a word of one question is in the other with un, in, im, il, ir,
-non or dis in front ("thread safe" and "thread unsafe"). What these leave, like
-a word swapped for its opposite with no shared root (true and false, faster and
-slower), a negation or an amount they don't know (isnt, hardly, a dozen) or a
-comma for a colon ({a: b} and {a, b}), is as close as a rewording, and no
-threshold tells it apart, so a request opts in to this cache (cache="use" in
-main.py).
+Python?"), or a word only one question has is a word only the other has with
+un, in, im, il, ir, non or dis in front ("thread safe" and "thread unsafe").
+What these leave, like a word swapped for its opposite with no shared root
+(true and false, faster and slower), a negation or an amount they don't know
+(isnt, hardly, a dozen) or a comma for a colon ({a: b} and {a, b}), is as close
+as a rewording, and no threshold tells it apart, so a request opts in to this
+cache (cache="use" in main.py).
 A question over QUESTION_TOKENS without its code blocks is
 neither stored nor looked up: pasted text that long outweighs the question in
 the embedding, so another question about the same text would match it. A paste

@@ -502,6 +502,8 @@ def test_a_word_against_the_same_word_with_a_negative_prefix_is_a_miss(redis_cac
         # as many negations, spelled otherwise
         ("Why doesn't my test pass?", "Why does my test not pass?"),
         ("Why isn't my test passing?", "Why is my test not passing?"),
+        # a word both have, with un in front too, asks the same ("safe or unsafe")
+        ("Is FastAPI thread safe?", "Is FastAPI thread safe or unsafe?"),
         # a phrase moved to the front isn't two words swapped
         ("In Python, how do I reverse a list?", "How do I reverse a list in Python?"),
         ("With pip, how do I install FastAPI?", "How do I install FastAPI with pip?"),
