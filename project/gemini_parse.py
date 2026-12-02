@@ -18,7 +18,12 @@ or a failure only has the first, so all of a model's new rows are under one name
 When a reply doesn't match the SDK's schema (e.g. it has no status, or a token
 count isn't a number), create() hands back a plain dict instead, which _get
 reads too.
+Every lone surrogate (half of a surrogate pair, e.g. a JSON "\\udce9" escape) in
+text taken from a reply or an error becomes U+FFFD, the replacement character:
+sqlite3 can't save one, and an answer with one can't be sent as UTF-8 (a 500).
 """
+
+import re
 
 import httpx
 from google.genai import errors as genai_errors
@@ -29,6 +34,9 @@ MAX_ERROR_MESSAGE = 300  # keep error text short, and it shouldn't carry the pro
 # The most the db's INTEGER columns hold. A bigger number can't be saved, and the
 # request would be answered without its row. No real token count comes near it.
 MAX_TOKEN_COUNT = 2**63 - 1
+# JSON can escape half of a surrogate pair on its own. The SDK's schema check
+# refuses such a reply, and then it reads it with json.loads, which keeps it.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 class UnreadableReply(Exception):
@@ -42,8 +50,12 @@ class UnreadableReply(Exception):
         self.status_code = status_code
 
 
+def _valid_unicode(text):
+    return _LONE_SURROGATE.sub("\ufffd", text)
+
+
 def _short(text):
-    text = " ".join(str(text).split())
+    text = " ".join(_valid_unicode(str(text)).split())
     return text[:MAX_ERROR_MESSAGE] if text else None
 
 
@@ -67,7 +79,8 @@ def _int_or_none(value):
 
 def reply_text(interaction):
     text = _get(interaction, "output_text")
-    return text if isinstance(text, str) else ""  # a dict reply has no output_text if there's no text
+    # a dict reply has no output_text if there's no text
+    return _valid_unicode(text) if isinstance(text, str) else ""
 
 
 def fill_from_interaction(record, interaction):
@@ -76,7 +89,9 @@ def fill_from_interaction(record, interaction):
 
     interaction_id = _get(interaction, "id")
     # a dict reply can have anything here too, and a list or dict id couldn't be saved at all
-    record.interaction_id = interaction_id if isinstance(interaction_id, str) and interaction_id else None
+    record.interaction_id = (
+        _valid_unicode(interaction_id) if isinstance(interaction_id, str) and interaction_id else None
+    )
     record.input_tokens_reported = _int_or_none(_get(usage, "total_input_tokens"))
     record.output_tokens = _int_or_none(_get(usage, "total_output_tokens"))
     record.thought_tokens = _int_or_none(_get(usage, "total_thought_tokens"))
@@ -92,7 +107,7 @@ def fill_from_interaction(record, interaction):
     else:
         # came back, but not "completed" (or it listed errors)
         record.status = db.STATUS_NOT_COMPLETED
-        record.error_type = str(gemini_status) if gemini_status else None
+        record.error_type = _valid_unicode(str(gemini_status)) if gemini_status else None
         record.error_message = _short(
             "; ".join(_join(_get(e, "code"), _get(e, "message")) or str(e) for e in errors)
         )

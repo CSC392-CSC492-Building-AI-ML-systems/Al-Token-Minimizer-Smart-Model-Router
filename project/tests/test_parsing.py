@@ -25,6 +25,7 @@ from google.genai import types  # noqa: E402
 
 import ask  # noqa: E402
 import db  # noqa: E402
+import gemini_parse  # noqa: E402
 import main  # noqa: E402
 from response_cache import ResponseCache  # noqa: E402
 
@@ -309,6 +310,14 @@ def test_empty_model_stops_startup(monkeypatch, value):
     # one was a 500. A name of only spaces can't be a model either.
     with pytest.raises(ValueError, match="GEMINI_MODEL is empty"):
         _start_main_again(monkeypatch, GEMINI_MODEL=value)
+
+
+def test_model_that_isnt_utf_8_stops_startup(monkeypatch):
+    # The environment gets the byte \xe9, which Python reads as "\udce9". The
+    # server used to start, and then every request was a 500 whose row couldn't
+    # be saved: the SDK can't count tokens for that name, nor sqlite3 store it
+    with pytest.raises(ValueError, match="GEMINI_MODEL isn't valid UTF-8"):
+        _start_main_again(monkeypatch, GEMINI_MODEL="gemini-3.5-flash\udce9")
 
 
 @pytest.mark.parametrize("value", ["86401", "1e10", "inf"])
@@ -787,3 +796,107 @@ def test_real_sdk_errors_that_arent_a_list(monkeypatch, client, errors, message)
     assert response.status_code == 200
     assert row["status"] == db.STATUS_NOT_COMPLETED
     assert row["error_message"] is None
+
+
+# JSON can escape half of a surrogate pair on its own ("\udce9"). The SDK's schema
+# check refuses that, so it reads such a reply with json.loads, which keeps it, and
+# then neither sqlite3 nor a UTF-8 JSON reply can take it. A whole pair ("\ud83d\ude00",
+# how json.dumps writes the emoji) is read as one character, and is fine.
+HALF_PAIR_TEXT = "Hi \U0001F600 \udce9"
+HALF_PAIR_TEXT_SENT = "Hi \U0001F600 \ufffd"  # U+FFFD, the replacement character
+
+
+def json_reply(body, status_code=200):
+    """The body as json.dumps writes it. httpx's json= can't send half a pair."""
+    return httpx.Response(status_code, content=json.dumps(body), headers={"content-type": "application/json"})
+
+
+def reply_with_text(text):
+    return json_reply(real_body(steps=[{"type": "model_output", "content": [{"type": "text", "text": text}]}]))
+
+
+def test_real_sdk_id_with_half_a_surrogate_pair(monkeypatch, client):
+    # sqlite3 couldn't save it, so the row was lost and the 200 had the request_id of no row
+    fake_gemini_http(monkeypatch, lambda request: json_reply(real_body(id="v1_\udce9")))
+
+    response = client.post("/ask", json={"prompt": "hello"})
+    [row] = db.fetch_requests()
+
+    assert response.status_code == 200
+    assert response.json()["request_id"] == row["request_id"]
+    assert row["status"] == db.STATUS_OK
+    assert row["interaction_id"] == "v1_\ufffd"
+    assert row["total_tokens"] == 401
+
+
+def test_real_sdk_status_with_half_a_surrogate_pair(monkeypatch, client):
+    # copied into error_type, so the row was lost the same way, and the 502 had its request_id
+    fake_gemini_http(monkeypatch, lambda request: json_reply(real_body(status="fail\udce9ed")))
+
+    response = client.post("/ask", json={"prompt": "hello"})
+    [row] = db.fetch_requests()
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == {"status": db.STATUS_NOT_COMPLETED, "request_id": row["request_id"]}
+    assert row["status"] == db.STATUS_NOT_COMPLETED
+    assert row["error_type"] == "fail\ufffded"
+
+
+@pytest.mark.parametrize("method", ["POST", "GET"])
+def test_real_sdk_text_with_half_a_surrogate_pair(monkeypatch, client, method):
+    # The answer couldn't be sent as UTF-8 JSON, so the request failed with a 500
+    # after its row was saved as ok
+    fake_gemini_http(monkeypatch, lambda request: reply_with_text(HALF_PAIR_TEXT))
+
+    if method == "POST":
+        response = client.post("/ask", json={"prompt": "hello"})
+    else:
+        response = client.get("/ask", params={"prompt": "hello"})
+    [row] = db.fetch_requests()
+
+    assert response.status_code == 200
+    assert response.json()["text"] == HALF_PAIR_TEXT_SENT
+    assert row["status"] == db.STATUS_OK
+
+
+def test_real_sdk_text_with_half_a_surrogate_pair_is_cached_as_it_was_sent(monkeypatch, client):
+    # It was cached as it came, so every hit failed with a 500 too, and so did GET /cache
+    monkeypatch.setattr(main, "response_cache", ResponseCache())
+    monkeypatch.setattr(main, "SEMANTIC_CACHE_ENABLED", True)
+    stored = []
+    monkeypatch.setattr(main.semantic, "store", lambda prompt, model, settings, answer: stored.append(answer))
+    fake_gemini_http(monkeypatch, lambda request: reply_with_text(HALF_PAIR_TEXT))
+
+    responses = [client.post("/ask", json={"prompt": "hello", "cache": "use"}) for _ in range(2)]
+    listed = client.get("/cache")
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert [response.json()["text"] for response in responses] == [HALF_PAIR_TEXT_SENT] * 2
+    assert [response.json()["cache_hit"] for response in responses] == [None, "exact"]
+    assert sorted(row["cache_status"] for row in db.fetch_requests()) == ["hit", "miss"]
+    assert listed.status_code == 200
+    assert [entry["text"] for entry in listed.json()["entries"]] == [HALF_PAIR_TEXT_SENT]
+    assert stored == [HALF_PAIR_TEXT_SENT]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        json_reply(real_body(status="failed", errors=[{"code": "x\udce9", "message": "y\udce9"}])),
+        json_reply({"error": {"code": 400, "message": "y\udce9", "status": "x\udce9"}}, status_code=400),
+    ],
+    ids=["listed-error", "http-error"],
+)
+def test_real_sdk_error_message_with_half_a_surrogate_pair(monkeypatch, reply):
+    # /ask leaves messages out of its rows, but a record filled from Gemini can
+    # always be saved, whatever it keeps
+    fake_gemini_http(monkeypatch, lambda request: reply)
+    record = db.RequestRecord(endpoint="/ask", model=main.MODEL)
+    try:
+        gemini_parse.fill_from_interaction(record, main.client.interactions.create(model=main.MODEL, input="hello"))
+    except Exception as exc:
+        gemini_parse.fill_from_error(record, exc)
+
+    assert record.error_message == "x\ufffd: y\ufffd"
+    [row] = db.fetch_requests(request_id=db.insert_request(record))
+    assert row["error_message"] == "x\ufffd: y\ufffd"

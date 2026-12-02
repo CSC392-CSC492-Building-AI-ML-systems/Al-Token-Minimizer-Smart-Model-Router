@@ -116,6 +116,13 @@ def _model():
     # refuse every request ("model is required."), each one a 500.
     if not model.strip():
         raise ValueError("GEMINI_MODEL is empty, set a model name or leave it out for gemini-3.5-flash")
+    # A byte in the environment that isn't UTF-8 is read as half a surrogate pair
+    # ("\udce9"). The server would start, and then the SDK couldn't count tokens
+    # for that name, nor the db save it: every request a 500, with no row.
+    try:
+        model.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("GEMINI_MODEL isn't valid UTF-8") from None
     return model
 
 

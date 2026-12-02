@@ -66,7 +66,9 @@ finish, or one that lists errors, is marked not_completed in telemetry and never
 cached; POST fails it with 502 and status not_completed instead of returning the
 partial text, while GET still returns whatever text came back.
 An empty prompt, text that isn't valid Unicode (e.g. a JSON "\udce9" escape on its
-own), and invalid request settings return 422 before provider calls.
+own), and invalid request settings return 422 before provider calls. The same
+escape in a reply is kept as U+FFFD (the replacement character), so the answer
+is still sent and its telemetry row saved.
 GET /ask?prompt=... remains compatible, uses the configured default compression,
 and bypasses the response cache. Prefer POST to keep prompts out of URLs.
 
