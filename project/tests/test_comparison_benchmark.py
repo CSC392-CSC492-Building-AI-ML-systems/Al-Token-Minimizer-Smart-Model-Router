@@ -127,6 +127,7 @@ def test_a_paraphrase_hits_its_question_at_distance_0(monkeypatch, real_lookup, 
     vectorizer = SimpleNamespace(_client=SimpleNamespace(tokenizer=semantic_tokenizer))  # what _tokens() reads
     monkeypatch.setattr(semantic, "_vectorizer", vectorizer)
     monkeypatch.setattr(semantic, "_retry_at", 0.0)
+    assert not semantic._too_long(semantic._question(question))  # store() keeps it
 
     assert real_lookup(paraphrase, "model") == "the answer"
 
