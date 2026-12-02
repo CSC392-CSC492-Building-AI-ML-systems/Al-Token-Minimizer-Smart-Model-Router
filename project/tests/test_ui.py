@@ -270,7 +270,10 @@ def test_diagrams_are_shown_as_their_code(app, monkeypatch, answer, language):
     ("[^~~~x]:~~~\tmermaid", "[^~~~x]:~~~_\tmermaid"),
     ("[^```x]:~~~ mermaid", "[^```x]:~~~_ mermaid"),
     ("[^~~~x]:``` mermaid", "[^~~~x]:```_ mermaid"),
-], ids=["in-the-language", "after-a-space", "after-a-tab", "backtick-label", "backtick-fence"])
+    ("[^~~~]:~~~ MERMAID", "[^~~~]:~~~_ MERMAID"),
+    ("[^~~~x]:~~~ &#109;ermaid", "[^~~~x]:~~~_ &#109;ermaid"),
+], ids=["in-the-language", "after-a-space", "after-a-tab", "backtick-label", "backtick-fence", "upper-case",
+        "character-reference"])
 def test_a_fence_in_the_language_of_another_is_escaped_too(app, monkeypatch, definition, escaped):
     label, _, opening = definition.partition(":")
     answer = f"See{label}.\n\n{definition}\n    flowchart LR\n      {SHAPE}\n    {opening[:3]}\n"
