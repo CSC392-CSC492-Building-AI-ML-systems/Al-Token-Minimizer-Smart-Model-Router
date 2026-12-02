@@ -295,10 +295,13 @@ def test_ask_py_checks_the_timeout_as_the_server_does():
     assert (ask.MIN_TIMEOUT_SECONDS, ask.MAX_TIMEOUT_SECONDS) == (main.MIN_TIMEOUT_SECONDS, main.MAX_TIMEOUT_SECONDS)
 
 
-def _start_main_again(monkeypatch, **env):
+def _start_main_again(monkeypatch, in_a_worker=False, **env):
     """Run main.py's startup again, as a module of its own, with these env vars
-    (None leaves one out)."""
+    (None leaves one out). in_a_worker runs it as in a process multiprocessing
+    started, as uvicorn --workers starts each worker; otherwise it runs as in a
+    process started on its own, also when pytest itself runs in such a process."""
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)  # not the developer's .env
+    monkeypatch.setattr(multiprocessing, "parent_process", (lambda: object()) if in_a_worker else (lambda: None))
     for name, value in env.items():
         if value is None:
             monkeypatch.delenv(name, raising=False)
@@ -365,14 +368,18 @@ BAD_SETTINGS = [
                  id="model-not-utf-8"),
     pytest.param({"COMPRESSION_LEVEL": "most"}, ValueError, "unknown compression pipeline", id="unknown-compression"),
     pytest.param({"CACHE_ENABLED": "yes"}, ValueError, "CACHE_ENABLED must be", id="cache-enabled-yes"),
-    pytest.param({"SEMANTIC_CACHE_ENABLED": "yes"}, ValueError, "SEMANTIC_CACHE_ENABLED must be", id="semantic-yes"),
-    pytest.param({"EXACT_CACHE_ENABLED": "yes"}, ValueError, "EXACT_CACHE_ENABLED must be", id="exact-yes"),
+    # these two are only read when CACHE_ENABLED isn't false, as it may be in the developer's env
+    pytest.param({"CACHE_ENABLED": "true", "SEMANTIC_CACHE_ENABLED": "yes"}, ValueError,
+                 "SEMANTIC_CACHE_ENABLED must be", id="semantic-yes"),
+    pytest.param({"CACHE_ENABLED": "true", "EXACT_CACHE_ENABLED": "yes"}, ValueError, "EXACT_CACHE_ENABLED must be",
+                 id="exact-yes"),
     pytest.param({"CACHE_MAX_ENTRIES": "lots"}, ValueError, "invalid literal for int", id="entries-not-a-number"),
     pytest.param({"CACHE_MAX_ENTRIES": "0"}, ValueError, "cache max_entries must be", id="no-entries"),
     pytest.param({"CACHE_TTL_SECONDS": "soon"}, ValueError, "could not convert", id="cache-ttl-not-a-number"),
     pytest.param({"CACHE_TTL_SECONDS": "0"}, ValueError, "cache ttl_seconds must be", id="no-cache-ttl"),
-    # the db's folder can't be made where there's a file
-    pytest.param({"TELEMETRY_DB_PATH": os.path.join(main.__file__, "telemetry.db")}, FileExistsError, "File exists",
+    # the db's folder can't be made where there's a file, main.py (POSIX and
+    # Windows word the error differently, but both name the path)
+    pytest.param({"TELEMETRY_DB_PATH": os.path.join(main.__file__, "telemetry.db")}, FileExistsError, "main.py",
                  id="db-path-in-a-file"),
 ]
 
@@ -384,18 +391,12 @@ def test_bad_setting_stops_startup_with_its_error(monkeypatch, env, error, messa
         _start_main_again(monkeypatch, **env)
 
 
-def _as_in_a_worker(monkeypatch):
-    """As in a process multiprocessing started, as uvicorn --workers starts each worker."""
-    monkeypatch.setattr(multiprocessing, "parent_process", lambda: object())
-
-
 @pytest.mark.parametrize("env, error, message", BAD_SETTINGS)
 def test_bad_setting_stops_uvicorn_workers(monkeypatch, capsys, env, error, message):
     # uvicorn --workers started a worker that failed with the error again, and
     # again, forever: only a worker that exits with its STARTUP_FAILURE stops it
-    _as_in_a_worker(monkeypatch)
     with pytest.raises(SystemExit) as raised:
-        _start_main_again(monkeypatch, **env)
+        _start_main_again(monkeypatch, in_a_worker=True, **env)
 
     assert raised.value.code == main.STARTUP_FAILURE == UVICORN_STARTUP_FAILURE
     last_line = capsys.readouterr().err.splitlines()[-1]  # of the traceback
@@ -403,8 +404,7 @@ def test_bad_setting_stops_uvicorn_workers(monkeypatch, capsys, env, error, mess
 
 
 def test_good_settings_start_in_a_worker(monkeypatch):
-    _as_in_a_worker(monkeypatch)
-    started = _start_main_again(monkeypatch)
+    started = _start_main_again(monkeypatch, in_a_worker=True)
     assert (started.MODEL, started.GEMINI_TIMEOUT_SECONDS) == (main.MODEL, main.GEMINI_TIMEOUT_SECONDS)
 
 
