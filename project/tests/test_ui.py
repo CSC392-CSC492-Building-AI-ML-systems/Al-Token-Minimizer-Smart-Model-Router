@@ -263,14 +263,15 @@ def test_reference_images_are_shown_as_text(app, monkeypatch):
     "Done ![x\r\n](http://127.0.0.1:9999/leak?d=secret)\n",
     "Done ![x\n\u00a0\n](http://127.0.0.1:9999/leak?d=secret)\n",  # a no-break space isn't blank
     "Done ![x\n\f\n](http://127.0.0.1:9999/leak?d=secret)\n",  # nor is a form feed
+    "Done ![x\n\v\n](http://127.0.0.1:9999/leak?d=secret)\n",  # or a vertical tab
     "Done ![x\n    >\n](http://127.0.0.1:9999/leak?d=secret)\n",  # this > is text, not a quote
     # with [1] defined, ![1] is an image, wherever the definition is
     "Use vec![1].\n\n[1]: http://127.0.0.1:9999/leak?d=secret\n",
     "> [1]: http://127.0.0.1:9999/leak?d=secret\n\nUse vec![1].\n",
     "See ![r]\n\n[r]:http://127.0.0.1:9999/leak?d=secret\n",  # the space after the colon can go
 ], ids=["after-the-code-in-a-quote", "after-inline-code", "in-the-code", "over-lines", "over-crlf",
-        "over-a-no-break-space", "over-a-form-feed", "over-an-indented-quote-marker", "link-definition",
-        "link-definition-in-a-quote", "link-definition-without-a-space"])
+        "over-a-no-break-space", "over-a-form-feed", "over-a-vertical-tab", "over-an-indented-quote-marker",
+        "link-definition", "link-definition-in-a-quote", "link-definition-without-a-space"])
 def test_code_is_escaped_too_where_an_image_could_start(app, monkeypatch, answer):
     get_answer(app, monkeypatch, answer)
 

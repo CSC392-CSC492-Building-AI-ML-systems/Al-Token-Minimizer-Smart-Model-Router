@@ -253,7 +253,9 @@ def show_markdown(text):
     whose language has mermaid in it, in any case, is shown as its code instead: a `_` goes
     before the language. A run of 3 or more backticks or tildes counts as a fence wherever it
     is on its line, so a line of code that looks like one (in a Markdown tutorial) shows the
-    `_` too.
+    `_` too. So does a fence in a footnote label when the word after it has mermaid in it:
+    `[^~~~x]:~~~mermaid` becomes `[^~~~_x]:~~~_mermaid`, a label that no longer matches the
+    footnote's reference, `[^~~~x]`, so the footnote isn't shown and the reference shows as text.
 
     Streamlit shows `:help[text]` as a help icon whose tooltip shows the text as Markdown again,
     with its escapes read, so `:help[!\[x\](...)]` loads the image when the icon is hovered.
