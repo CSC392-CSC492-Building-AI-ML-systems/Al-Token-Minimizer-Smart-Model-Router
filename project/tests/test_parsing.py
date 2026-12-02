@@ -10,12 +10,15 @@ Run from the project folder:
 import importlib.util
 import json
 import math
+import multiprocessing
 import os
 import sys
 from types import SimpleNamespace
 
+import dotenv
 import httpx
 import pytest
+from uvicorn.config import STARTUP_FAILURE as UVICORN_STARTUP_FAILURE
 
 os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs one at import
 
@@ -293,9 +296,14 @@ def test_ask_py_checks_the_timeout_as_the_server_does():
 
 
 def _start_main_again(monkeypatch, **env):
-    """Run main.py's startup again, as a module of its own, with these env vars."""
+    """Run main.py's startup again, as a module of its own, with these env vars
+    (None leaves one out)."""
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)  # not the developer's .env
     for name, value in env.items():
-        monkeypatch.setenv(name, value)
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
     spec = importlib.util.spec_from_file_location("main_started_again", main.__file__)
     started = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, started)
@@ -345,6 +353,76 @@ def test_model_comes_from_env(monkeypatch):
 def test_model_defaults_to_gemini_3_5_flash(monkeypatch):
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     assert main._model() == "gemini-3.5-flash"
+
+
+# Every setting main.py refuses when it's imported, and the error it refuses it with
+BAD_SETTINGS = [
+    pytest.param({"GEMINI_API_KEY": None}, RuntimeError, "GEMINI_API_KEY not set", id="no-api-key"),
+    pytest.param({"GEMINI_TIMEOUT_SECONDS": "soon"}, ValueError, "could not convert", id="timeout-not-a-number"),
+    pytest.param({"GEMINI_TIMEOUT_SECONDS": "5"}, ValueError, "GEMINI_TIMEOUT_SECONDS must be", id="short-timeout"),
+    pytest.param({"GEMINI_MODEL": " "}, ValueError, "GEMINI_MODEL is empty", id="blank-model"),
+    pytest.param({"GEMINI_MODEL": "gemini-3.5-flash\udce9"}, ValueError, "GEMINI_MODEL isn't valid UTF-8",
+                 id="model-not-utf-8"),
+    pytest.param({"COMPRESSION_LEVEL": "most"}, ValueError, "unknown compression pipeline", id="unknown-compression"),
+    pytest.param({"CACHE_ENABLED": "yes"}, ValueError, "CACHE_ENABLED must be", id="cache-enabled-yes"),
+    pytest.param({"SEMANTIC_CACHE_ENABLED": "yes"}, ValueError, "SEMANTIC_CACHE_ENABLED must be", id="semantic-yes"),
+    pytest.param({"EXACT_CACHE_ENABLED": "yes"}, ValueError, "EXACT_CACHE_ENABLED must be", id="exact-yes"),
+    pytest.param({"CACHE_MAX_ENTRIES": "lots"}, ValueError, "invalid literal for int", id="entries-not-a-number"),
+    pytest.param({"CACHE_MAX_ENTRIES": "0"}, ValueError, "cache max_entries must be", id="no-entries"),
+    pytest.param({"CACHE_TTL_SECONDS": "soon"}, ValueError, "could not convert", id="cache-ttl-not-a-number"),
+    pytest.param({"CACHE_TTL_SECONDS": "0"}, ValueError, "cache ttl_seconds must be", id="no-cache-ttl"),
+    # the db's folder can't be made where there's a file
+    pytest.param({"TELEMETRY_DB_PATH": os.path.join(main.__file__, "telemetry.db")}, FileExistsError, "File exists",
+                 id="db-path-in-a-file"),
+]
+
+
+@pytest.mark.parametrize("env, error, message", BAD_SETTINGS)
+def test_bad_setting_stops_startup_with_its_error(monkeypatch, env, error, message):
+    # as for the tests, the benchmarks, fastapi run and dev, and uvicorn without --workers
+    with pytest.raises(error, match=message):
+        _start_main_again(monkeypatch, **env)
+
+
+def _as_in_a_worker(monkeypatch):
+    """As in a process multiprocessing started, as uvicorn --workers starts each worker."""
+    monkeypatch.setattr(multiprocessing, "parent_process", lambda: object())
+
+
+@pytest.mark.parametrize("env, error, message", BAD_SETTINGS)
+def test_bad_setting_stops_uvicorn_workers(monkeypatch, capsys, env, error, message):
+    # uvicorn --workers started a worker that failed with the error again, and
+    # again, forever: only a worker that exits with its STARTUP_FAILURE stops it
+    _as_in_a_worker(monkeypatch)
+    with pytest.raises(SystemExit) as raised:
+        _start_main_again(monkeypatch, **env)
+
+    assert raised.value.code == main.STARTUP_FAILURE == UVICORN_STARTUP_FAILURE
+    last_line = capsys.readouterr().err.splitlines()[-1]  # of the traceback
+    assert last_line.startswith(f"{error.__name__}: ") and message in last_line
+
+
+def test_good_settings_start_in_a_worker(monkeypatch):
+    _as_in_a_worker(monkeypatch)
+    started = _start_main_again(monkeypatch)
+    assert (started.MODEL, started.GEMINI_TIMEOUT_SECONDS) == (main.MODEL, main.GEMINI_TIMEOUT_SECONDS)
+
+
+def test_bad_setting_stops_a_process_started_as_uvicorn_starts_workers(monkeypatch, tmp_path, capfd):
+    # The process runs this code with exec, so it imports main once it's running,
+    # as a worker does. Unpickling a function from this file would import main
+    # while the process is still being set up, before it has a parent_process
+    monkeypatch.setenv("GEMINI_MODEL", " ")
+    code = f"import pathlib, log_setup; log_setup.LOG_DIR = pathlib.Path({str(tmp_path)!r}); import main"
+    process = multiprocessing.get_context("spawn").Process(target=exec, args=(code, {}))
+    process.start()
+    try:
+        process.join(timeout=120)
+    finally:
+        process.kill()
+
+    assert process.exitcode == UVICORN_STARTUP_FAILURE
+    assert capfd.readouterr().err.splitlines()[-1].startswith("ValueError: GEMINI_MODEL is empty")
 
 
 def test_real_sdk_sends_the_timeout_to_gemini_once_tokens_are_counted(monkeypatch, client):

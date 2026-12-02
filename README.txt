@@ -19,6 +19,12 @@ semantic cache (startup logs "Semantic cache not ready"). Requests skip Redis
 for 30 s after it doesn't connect or answer within 1 s, then one tries it
 again, so a Redis started later is used without restarting the server.
 
+A setting the server checks and refuses, e.g. no GEMINI_API_KEY or
+GEMINI_TIMEOUT_SECONDS=5, stops it at startup with the error, with any number
+of workers (uvicorn main:app --workers 4 too). A key or model name Gemini
+doesn't accept is only found out by the first request, and a REDIS_URL that
+doesn't work leaves the server without the semantic cache, as above.
+
 Interactive API documentation: http://127.0.0.1:8000/docs
 If a machine's uv configuration redirects PyPI, use UV_NO_CONFIG=1 and
 --default-index https://pypi.org/simple for dependency installation.

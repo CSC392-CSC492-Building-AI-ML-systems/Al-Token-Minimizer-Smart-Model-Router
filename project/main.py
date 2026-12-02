@@ -1,8 +1,10 @@
 import json
 import logging
+import multiprocessing
 import os
 import time
-from contextlib import asynccontextmanager
+import traceback
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from typing import Annotated, Literal
 
@@ -27,9 +29,33 @@ from model_data.model_package import ModelPackage
 from model_data.token_counter import GeminiTokenCounter
 from response_cache import CachedResponse, ResponseCache, make_cache_key
 
-load_dotenv()  # reads GEMINI_API_KEY from project/.env (not committed)
-setup_logging()  # writes to project/logs/app.log, see log_setup.py
-db.init_db()  # creates telemetry.db + table if they're not there yet
+# uvicorn.config.STARTUP_FAILURE: a worker that exits with it stops uvicorn --workers
+STARTUP_FAILURE = 3
+
+
+@contextmanager
+def _stop_on_bad_setting():
+    """Make a setting refused in here stop the server, also under uvicorn --workers.
+
+    The error goes out as usual, except in a process multiprocessing started,
+    e.g. a uvicorn --workers worker: uvicorn starts a worker that fails with
+    any other error again, forever. There the traceback is printed and the
+    process exits with STARTUP_FAILURE instead. (Under uvicorn --reload, which
+    starts the server that way too, it still waits for a change to the code.)
+    """
+    try:
+        yield
+    except Exception:
+        if multiprocessing.parent_process() is None:
+            raise
+        traceback.print_exc()
+        raise SystemExit(STARTUP_FAILURE) from None
+
+
+with _stop_on_bad_setting():
+    load_dotenv()  # reads GEMINI_API_KEY from project/.env (not committed)
+    setup_logging()  # writes to project/logs/app.log, see log_setup.py
+    db.init_db()  # creates telemetry.db + table if they're not there yet
 logger = logging.getLogger(__name__)
 
 
@@ -68,9 +94,10 @@ async def _validation_error(request, exc):
         return Response(body, status_code=422, media_type="application/json")
 
 
-api_key = os.environ.get("GEMINI_API_KEY")
-if not api_key:
-    raise RuntimeError("GEMINI_API_KEY not set, copy .env.example to .env and add your key")
+with _stop_on_bad_setting():
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY not set, copy .env.example to .env and add your key")
 
 
 # Once the SDK has counted tokens it sends the timeout to Gemini as well, and
@@ -93,7 +120,8 @@ def _timeout_seconds():
     return seconds
 
 
-GEMINI_TIMEOUT_SECONDS = _timeout_seconds()
+with _stop_on_bad_setting():
+    GEMINI_TIMEOUT_SECONDS = _timeout_seconds()
 client = genai.Client(
     api_key=api_key,
     http_options=genai.types.HttpOptions(
@@ -126,7 +154,8 @@ def _model():
     return model
 
 
-MODEL = _model()
+with _stop_on_bad_setting():
+    MODEL = _model()
 
 
 class _TokenCounter(GeminiTokenCounter):
@@ -172,7 +201,8 @@ DEFAULT_SOFT_OUTPUT_LIMIT = None
 # Far above any reply. Much bigger numbers don't fit the db's integer column,
 # and the request would be answered without a telemetry row.
 MAX_SOFT_OUTPUT_LIMIT = 1_000_000
-DEFAULT_COMPRESSION = pipeline.validate_pipeline(os.environ.get("COMPRESSION_LEVEL", pipeline.DEFAULT_PIPELINE))
+with _stop_on_bad_setting():
+    DEFAULT_COMPRESSION = pipeline.validate_pipeline(os.environ.get("COMPRESSION_LEVEL", pipeline.DEFAULT_PIPELINE))
 # How many knowledge-base chunks go before the prompt when a request asks for them.
 KB_TOP_K = 3
 
@@ -186,13 +216,14 @@ def _env_bool(name, default):
 
 # CACHE_ENABLED=false turns off both caches; EXACT_CACHE_ENABLED and
 # SEMANTIC_CACHE_ENABLED turn off one each.
-CACHE_ENABLED = _env_bool("CACHE_ENABLED", True)
-SEMANTIC_CACHE_ENABLED = CACHE_ENABLED and _env_bool("SEMANTIC_CACHE_ENABLED", True)
-response_cache = ResponseCache(
-    enabled=CACHE_ENABLED and _env_bool("EXACT_CACHE_ENABLED", True),
-    max_entries=int(os.environ.get("CACHE_MAX_ENTRIES", "256")),
-    ttl_seconds=float(os.environ.get("CACHE_TTL_SECONDS", "300")),
-)
+with _stop_on_bad_setting():
+    CACHE_ENABLED = _env_bool("CACHE_ENABLED", True)
+    SEMANTIC_CACHE_ENABLED = CACHE_ENABLED and _env_bool("SEMANTIC_CACHE_ENABLED", True)
+    response_cache = ResponseCache(
+        enabled=CACHE_ENABLED and _env_bool("EXACT_CACHE_ENABLED", True),
+        max_entries=int(os.environ.get("CACHE_MAX_ENTRIES", "256")),
+        ttl_seconds=float(os.environ.get("CACHE_TTL_SECONDS", "300")),
+    )
 
 
 def _ms_since(start):
