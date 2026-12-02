@@ -125,7 +125,9 @@ languages, invalid/incomplete code, blocks over 256 KB, and JavaScript that
 Tree-sitter can't parse in time pass through unchanged. The user text gets
 0.5 s of JavaScript parsing in all, and so does each knowledge-base chunk: some
 invalid code would take Tree-sitter minutes, and other requests wait while it
-parses.
+parses. That is CPU time of the thread doing the request, which other requests
+running meanwhile don't use up, and a parse that runs out of time ends the
+parsing of that text's JavaScript.
 Python is checked by compiling it (nothing is run), JavaScript only by
 Tree-sitter's grammar: errors that only an engine reports, such as await outside
 an async function, are not detected, and such code is compacted.

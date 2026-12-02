@@ -24,8 +24,8 @@ _JAVASCRIPT = Language(tree_sitter_javascript.language())
 _MAX_CODE_BYTES = 256_000
 # Tree-sitter holds the GIL while it parses, so no other request runs, and on
 # some invalid code under the size cap its error recovery takes minutes. All
-# the JavaScript of one text gets this many seconds of parsing; valid code at
-# the size cap takes under 0.1 s.
+# the JavaScript of one text gets this many seconds of parsing, in CPU time
+# (see _ParseTime); valid code at the size cap takes under 0.1 s.
 _JS_PARSE_SECONDS = 0.5
 _OPEN_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)$")
 _LINES = re.compile(r"[^\r\n]*(?:\r\n|\r|\n|$)")
@@ -251,7 +251,12 @@ warnings.filterwarnings(
 
 
 class _ParseTime:
-    """The time Tree-sitter may still spend parsing the JavaScript of a text."""
+    """The time Tree-sitter may still spend parsing the JavaScript of a text.
+
+    A parse is charged the CPU time of the thread that ran it. Wall-clock time
+    would also charge it for other requests that ran between the readings, as
+    a thread can lose the GIL before and after the parse.
+    """
 
     def __init__(self, seconds):
         self.left = seconds
@@ -264,12 +269,19 @@ class _ParseTime:
         # Parser instances are local because requests may run concurrently.
         parser = Parser(_JAVASCRIPT)
         parser.timeout_micros = micros
-        start = time.perf_counter()
+        start = time.thread_time()
         try:
             tree = parser.parse(data)
+        except ValueError:  # what 0.25.2 raises for a timeout
+            tree = None
         finally:
-            self.left -= time.perf_counter() - start
-        if tree is None:  # what the binding documents for a timeout, though 0.25.2 raises ValueError
+            self.left -= time.thread_time() - start
+        if tree is None:  # what the binding documents for a timeout
+            # The timeout is wall-clock time, so when the OS runs something
+            # else, a parse can run out having been charged less than the time
+            # left. Running out uses up the time all the same, so only one
+            # parse of a text's JavaScript can run out.
+            self.left = 0
             raise ValueError("JavaScript parse timed out")
         return tree
 
@@ -365,8 +377,9 @@ def compress_code_blocks(text: str) -> str:
     before or after compressing, and blocks over 256 KB pass through
     unchanged. Python is invalid if it doesn't compile, JavaScript only if
     Tree-sitter can't parse it. All the JavaScript blocks of text share 0.5 s
-    of parsing, and one that doesn't parse in the time left also passes
-    through. No user-provided code is executed.
+    of parsing, in the CPU time of the thread compressing them, and one that
+    doesn't parse in the time left also passes through, as do the JavaScript
+    blocks after it. No user-provided code is executed.
     """
     # Markdown line boundaries are CR/LF. str.splitlines also splits characters
     # such as vertical tabs that may occur inside a source string literal.

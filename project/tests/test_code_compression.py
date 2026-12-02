@@ -320,6 +320,66 @@ def test_javascript_after_quickly_rejected_code_is_still_compacted():
     assert compress_code_blocks(broken * 3 + VALID_JAVASCRIPT) == broken * 3 + compress_code_blocks(VALID_JAVASCRIPT)
 
 
+class Clocks:
+    """The time module as compressor.code sees it, with clocks a test sets.
+
+    Each reading finds wall-clock time wall_step further on and this thread's
+    CPU time cpu_step further on, as when other requests run in between.
+    """
+
+    def __init__(self, wall_step, cpu_step):
+        self.wall = self.cpu = 0.0
+        self.wall_step, self.cpu_step = wall_step, cpu_step
+
+    def perf_counter(self):
+        self.wall += self.wall_step
+        return self.wall
+
+    def thread_time(self):
+        self.cpu += self.cpu_step
+        return self.cpu
+
+
+def test_javascript_parse_time_counts_only_this_threads_cpu_time(monkeypatch):
+    # Another request can run between the clock readings around a parse, here
+    # for a second each time, and that time isn't this text's
+    expected = compress_code_blocks(VALID_JAVASCRIPT) * 3
+    monkeypatch.setattr("compressor.code.time", Clocks(wall_step=1.0, cpu_step=0.001))
+    assert compress_code_blocks(VALID_JAVASCRIPT * 3) == expected
+
+
+def test_javascript_parse_time_is_used_up_by_this_threads_cpu_time(monkeypatch):
+    # Each parse takes 0.3 s of CPU time: the first block's two parses use up
+    # the 0.5 s, so the other blocks aren't parsed
+    expected = compress_code_blocks(VALID_JAVASCRIPT) + VALID_JAVASCRIPT * 2
+    monkeypatch.setattr("compressor.code.time", Clocks(wall_step=0.0, cpu_step=0.3))
+    assert compress_code_blocks(VALID_JAVASCRIPT * 3) == expected
+
+
+def _parse_fails():
+    raise ValueError("Parsing failed")  # what py-tree-sitter 0.25.2 does when a parse times out
+
+
+@pytest.mark.parametrize("timed_out", [_parse_fails, lambda: None], ids=["raises", "returns-none"])
+def test_a_javascript_parse_that_times_out_uses_up_the_parse_time(monkeypatch, timed_out):
+    # Tree-sitter's timeout is wall-clock time, so a parse can run out of time
+    # having had little CPU time, when the OS runs something else meanwhile
+    timeouts = []
+
+    class FirstParseTimesOut:
+        def __init__(self, language):
+            self.parser = Parser(language)
+
+        def parse(self, data):
+            timeouts.append(self.timeout_micros)
+            return timed_out() if len(timeouts) == 1 else self.parser.parse(data)
+
+    monkeypatch.setattr("compressor.code.time", Clocks(wall_step=0.0, cpu_step=0.001))
+    monkeypatch.setattr("compressor.code.Parser", FirstParseTimesOut)
+    assert compress_code_blocks(VALID_JAVASCRIPT * 3) == VALID_JAVASCRIPT * 3
+    assert timeouts == [500_000]
+
+
 def test_valid_javascript_up_to_the_size_cap_is_still_compacted():
     source = ("function total( items ) {\n    let sum = 0;\n    for (const item of items) {\n        sum += item;\n"
               "    }\n    return sum;\n}\n") * 2000
