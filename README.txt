@@ -261,6 +261,16 @@ questions about the same inline paste can match too: a paste goes in a
 ``` block. The model doesn't see letter case, accents or spacing either, so a
 question that differs from a stored one only in those (indentation in code,
 True vs true) is a miss.
+A hit is also turned away when the stored question may ask the opposite, as
+the model puts these as close as rewordings: when two words trade places
+around another ("Is Python faster than Java?" and "Is Java faster than
+Python?" are 0.005 apart), or a word of one question is in the other with un,
+in, im, il, ir, non or dis in front ("Is FastAPI thread safe?" and "... thread
+unsafe?", 0.030). Words like is, do, what and it may trade places, as
+rewordings move them, and so may a phrase moved to the front: "In Python, how
+do I reverse a list?" still finds "How do I reverse a list in Python?".
+Some rewordings miss for this: two things named in the other order ("Should I
+use Flask or FastAPI?" and "... FastAPI or Flask?"), and into for to.
 cache="refresh" skips the lookup and stores the new answer, cache="off" skips
 both. Hits have cache_status hit and cache_hit "semantic" (exact hits: "exact").
 The answer is stored after the reply is sent, so until that's done (usually

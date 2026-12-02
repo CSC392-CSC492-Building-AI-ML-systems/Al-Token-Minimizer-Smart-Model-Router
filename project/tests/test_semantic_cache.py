@@ -436,6 +436,48 @@ def test_a_question_with_another_number_of_negations_is_a_miss(redis_cache, aske
 @pytest.mark.parametrize(
     ("asked", "then"),
     [
+        # bge-small puts these 0.002 to 0.012 apart, closer than most rewordings
+        ("How do I convert a dict to a JSON string?", "How do I convert a JSON string to a dict?"),
+        ("Is Python faster than Java?", "Is Java faster than Python?"),
+        ("Is Python faster than Java?", "is java faster than python?"),
+        ("How do I copy files from my laptop to a server?", "How do I copy files from a server to my laptop?"),
+        ("How do I merge main into my branch?", "How do I merge my branch into main?"),
+        # around a word both have more than once, and a and an alike
+        ("Is a dict a mapping?", "Is a mapping a dict?"),
+        ("Is a list a sequence in Python?", "Is a sequence a list in Python?"),
+        ("Is an int a float in Python?", "Is a float an int in Python?"),
+        ("Is a str an iterable in Python?", "Is an iterable a str in Python?"),
+    ],
+)
+def test_a_question_with_two_words_swapped_is_a_miss(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the first answer")
+
+    assert real_lookup(Prompt(then), "m") is None
+    assert real_lookup(Prompt(asked), "m") == "the first answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
+        # bge-small puts these 0.015 to 0.030 apart, under the 0.04 threshold
+        ("Is FastAPI thread safe?", "Is FastAPI thread unsafe?"),
+        ("Is FastAPI thread unsafe?", "Is FastAPI thread safe?"),
+        ("Is FastAPI thread safe?", "Is FastAPI thread UNSAFE?"),
+        ("Is it possible to cancel a running asyncio task?", "Is it impossible to cancel a running asyncio task?"),
+        ("Is this regex valid?", "Is this regex invalid?"),
+        ("Is this move legal in chess?", "Is this move illegal in chess?"),
+    ],
+)
+def test_a_word_against_the_same_word_with_a_negative_prefix_is_a_miss(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the first answer")
+
+    assert real_lookup(Prompt(then), "m") is None
+    assert real_lookup(Prompt(asked), "m") == "the first answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
         # cache.evaluate's rewordings that hit at 0.04 with bge-small
         ("How do I reset my password?", "how can I reset my password"),
         ("How do I enable CORS in FastAPI?", "How can I turn on CORS for my FastAPI app?"),
@@ -453,6 +495,15 @@ def test_a_question_with_another_number_of_negations_is_a_miss(redis_cache, aske
         # as many negations, spelled otherwise
         ("Why doesn't my test pass?", "Why does my test not pass?"),
         ("Why isn't my test passing?", "Why is my test not passing?"),
+        # a phrase moved to the front isn't two words swapped
+        ("In Python, how do I reverse a list?", "How do I reverse a list in Python?"),
+        ("With pip, how do I install FastAPI?", "How do I install FastAPI with pip?"),
+        ("In a Python script, how do I reverse a list?", "How do I reverse a list in a Python script?"),
+        # nor is a question moved to the other side of its code block
+        (
+            "Briefly explain this function.\n```python\ndef area(r): return r\n```",
+            "```python\ndef area(r): return r\n```\nExplain this function briefly.",
+        ),
     ],
 )
 def test_rewordings_still_hit(redis_cache, asked, then):
