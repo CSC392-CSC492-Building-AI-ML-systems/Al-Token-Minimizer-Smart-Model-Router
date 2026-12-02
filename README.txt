@@ -478,4 +478,5 @@ Images in answers, cached answers and KB search hits are shown as text, not load
 Mermaid diagrams as their code, not drawn, and :help[...] as text, not as a help icon whose
 tooltip would show images, so text from the model or a KB page can't make your browser
 send data to another site. Page names, request ids, cache keys and errors from the API are
-shown as they are written too, not read as Markdown.
+escaped too, so they can't show an image or a link either; Streamlit still turns -- and ->
+in them into dashes and arrows, and shortcodes like :smile: into emoji.

@@ -272,8 +272,10 @@ PUNCTUATION = re.compile(r"[!-/:-@\[-`{-~]")
 
 
 def literal(text):
-    """`text` with a backslash before each ASCII punctuation character, so Markdown shows it as
-    it is written.
+    """`text` with a backslash before each ASCII punctuation character, so Markdown reads none
+    of its punctuation as markup: it can't show an image, a link or emphasis. Its line breaks
+    and indents still count, and Streamlit still turns -- and -> into dashes and arrows and
+    shortcodes like :smile: into emoji.
 
     For text that isn't Markdown, from the API, the KB or the user, in what Streamlit shows as
     Markdown: alerts, captions, metrics and expander labels. A page put into kb/user_corpus by
