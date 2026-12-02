@@ -308,10 +308,10 @@ letter case, accents or spacing either, so a question that differs from a
 stored one only in those (indentation in code, True vs true) is a miss. So is
 one with a word that looks like code in another letter case, even with other
 changes ("What does tar -C do?" and "What does tar -c do", with no question
-mark, are 0.004 apart). A word looks like code when it starts with a symbol
-other than (, [ or { and then a letter (-C, +x, \d, %m, $HOME, @Override) or
-has a character other than a letter, a digit or an apostrophe inside it
-(--help, print(True), os.Path, my_var, String[]), not counting the
+mark, are 0.004 apart). A word looks like code when it starts with an ASCII
+symbol other than (, [ or { and then a letter (-C, +x, \d, %m, $HOME,
+@Override) or has a character other than a letter, a digit or an apostrophe
+inside it (--help, print(True), os.Path, my_var, String[]), not counting the
 punctuation and quote marks at its ends or an 's. A rewording that writes such
 a word in another case misses too ("Node.js" and "node.js"), a word with a
 hyphen in prose included ("built-in" and "Built-in" at the start of a
