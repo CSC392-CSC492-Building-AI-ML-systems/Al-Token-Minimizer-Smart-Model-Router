@@ -29,6 +29,7 @@ from google.genai import types  # noqa: E402
 import ask  # noqa: E402
 import db  # noqa: E402
 import gemini_parse  # noqa: E402
+import log_setup  # noqa: E402
 import main  # noqa: E402
 from response_cache import ResponseCache  # noqa: E402
 
@@ -406,6 +407,23 @@ def test_bad_setting_stops_uvicorn_workers(monkeypatch, capsys, env, error, mess
 def test_good_settings_start_in_a_worker(monkeypatch):
     started = _start_main_again(monkeypatch, in_a_worker=True)
     assert (started.MODEL, started.GEMINI_TIMEOUT_SECONDS) == (main.MODEL, main.GEMINI_TIMEOUT_SECONDS)
+
+
+# setup_logging runs in the guard too, as load_dotenv does. Here logs/ would be
+# made inside main.py, a file (POSIX and Windows raise different OSErrors)
+def test_a_logs_folder_that_cant_be_made_stops_startup_with_its_error(monkeypatch):
+    monkeypatch.setattr(log_setup, "LOG_DIR", log_setup.Path(main.__file__) / "logs")
+    with pytest.raises(OSError, match="main.py"):
+        _start_main_again(monkeypatch)
+
+
+def test_a_logs_folder_that_cant_be_made_stops_uvicorn_workers(monkeypatch, capsys):
+    monkeypatch.setattr(log_setup, "LOG_DIR", log_setup.Path(main.__file__) / "logs")
+    with pytest.raises(SystemExit) as raised:
+        _start_main_again(monkeypatch, in_a_worker=True)
+
+    assert raised.value.code == main.STARTUP_FAILURE
+    assert "main.py" in capsys.readouterr().err.splitlines()[-1]  # the OSError, at the end of the traceback
 
 
 def test_bad_setting_stops_a_process_started_as_uvicorn_starts_workers(monkeypatch, tmp_path, capfd):
@@ -876,12 +894,13 @@ def test_real_sdk_errors_that_arent_a_list(monkeypatch, client, errors, message)
     assert row["error_message"] is None
 
 
-# JSON can escape half of a surrogate pair on its own ("\udce9"). The SDK's schema
-# check refuses that, so it reads such a reply with json.loads, which keeps it, and
-# then neither sqlite3 nor a UTF-8 JSON reply can take it. A whole pair ("\ud83d\ude00",
+# JSON can escape half of a surrogate pair on its own: the second half ("\udce9"),
+# or the first ("\ud83d"), as an emoji cut in two leaves. The SDK's schema check
+# refuses that, so it reads such a reply with json.loads, which keeps it, and then
+# neither sqlite3 nor a UTF-8 JSON reply can take it. A whole pair ("\ud83d\ude00",
 # how json.dumps writes the emoji) is read as one character, and is fine.
-HALF_PAIR_TEXT = "Hi \U0001F600 \udce9"
-HALF_PAIR_TEXT_SENT = "Hi \U0001F600 \ufffd"  # U+FFFD, the replacement character
+HALF_PAIR_TEXT = "Hi \U0001F600 \udce9 \ud83d"  # apart, so the halves don't make a pair
+HALF_PAIR_TEXT_SENT = "Hi \U0001F600 \ufffd \ufffd"  # U+FFFD, the replacement character
 
 
 def json_reply(body, status_code=200):
@@ -893,9 +912,10 @@ def reply_with_text(text):
     return json_reply(real_body(steps=[{"type": "model_output", "content": [{"type": "text", "text": text}]}]))
 
 
-def test_real_sdk_id_with_half_a_surrogate_pair(monkeypatch, client):
+@pytest.mark.parametrize("half", ["\udce9", "\ud83d"], ids=["second-half", "first-half"])
+def test_real_sdk_id_with_half_a_surrogate_pair(monkeypatch, client, half):
     # sqlite3 couldn't save it, so the row was lost and the 200 had the request_id of no row
-    fake_gemini_http(monkeypatch, lambda request: json_reply(real_body(id="v1_\udce9")))
+    fake_gemini_http(monkeypatch, lambda request: json_reply(real_body(id="v1_" + half)))
 
     response = client.post("/ask", json={"prompt": "hello"})
     [row] = db.fetch_requests()
