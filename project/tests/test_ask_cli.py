@@ -219,11 +219,18 @@ def test_invalid_json_response_is_reported_without_body(monkeypatch, capsys):
     assert "private answer" not in captured.err
 
 
+@pytest.fixture
+def no_http_proxy(monkeypatch):
+    """Straight to the test's socket, whatever HTTP proxy is set: urllib reads no_proxy on every
+    request, and with a proxy variable in the environment it skips macOS's proxy settings."""
+    monkeypatch.setenv("no_proxy", "*")
+
+
 # A small request fits in the socket buffers, so ask.py times out waiting for the answer.
 # They hold a few MB (up to 4 MB each way on macOS), so with 16 MB it times out while
 # sending, which urllib raises as a URLError, as it does a timeout while connecting
 @pytest.mark.parametrize("prompt_size", [100, 16_000_000])
-def test_a_proxy_that_doesnt_answer_in_time_isnt_called_unreachable(monkeypatch, capsys, prompt_size):
+def test_a_proxy_that_doesnt_answer_in_time_isnt_called_unreachable(monkeypatch, capsys, no_http_proxy, prompt_size):
     # The proxy takes the request and sends nothing back, as when its worker is stuck or
     # the server is paused (Ctrl+Z): the connection waits in the listening socket
     with socket.create_server(("127.0.0.1", 0)) as proxy:
@@ -239,7 +246,7 @@ def test_a_proxy_that_doesnt_answer_in_time_isnt_called_unreachable(monkeypatch,
     assert captured.err == "Request failed: the proxy didn't answer within 0.5 seconds.\n"
 
 
-def test_a_proxy_that_isnt_running_is_called_unreachable(monkeypatch, capsys):
+def test_a_proxy_that_isnt_running_is_called_unreachable(monkeypatch, capsys, no_http_proxy):
     with socket.create_server(("127.0.0.1", 0)) as proxy:
         port = proxy.getsockname()[1]
     # Nothing listens on the port now, so the connection is refused at once
@@ -251,7 +258,7 @@ def test_a_proxy_that_isnt_running_is_called_unreachable(monkeypatch, capsys):
     assert captured.err == "Request failed: could not reach the proxy.\n"
 
 
-def test_a_proxy_that_doesnt_take_the_connection_in_time_is_called_unreachable(monkeypatch, capsys):
+def test_a_proxy_that_doesnt_take_the_connection_in_time_is_called_unreachable(monkeypatch, capsys, no_http_proxy):
     # e.g. one whose listening socket is full. HTTPConnection connects with
     # socket.create_connection, which raises this when the connection times out
     with socket.create_server(("127.0.0.1", 0)) as unused:
