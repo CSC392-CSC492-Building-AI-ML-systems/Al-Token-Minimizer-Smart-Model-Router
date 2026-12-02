@@ -312,12 +312,13 @@ mark, are 0.004 apart). A word looks like code when it starts with a symbol
 other than (, [ or { and then a letter (-C, +x, \d, %m, $HOME, @Override) or
 has a character other than a letter, a digit or an apostrophe inside it
 (--help, print(True), os.Path, my_var, String[]), not counting the
-punctuation and quote marks at its ends or an 's. A rewording that writes
-such a word in another case misses too ("Node.js" and "node.js"), but plain
-words are compared without their case, as rewordings change it (How and how).
-Words with a symbol only at their end are too, so C# and c# match, but so do
-a* and A* in a regex ("In a regex, what does a* match?" and "What does A* match
-in a regex?", 0.004).
+punctuation and quote marks at its ends or an 's. A rewording that writes such
+a word in another case misses too ("Node.js" and "node.js"), a word with a
+hyphen in prose included ("built-in" and "Built-in" at the start of a
+sentence), but plain words are compared without their case, as rewordings
+change it (How and how). Words with a symbol only at their end are too, so C#
+and c# match, but so do a* and A* in a regex ("In a regex, what does a* match?"
+and "What does A* match in a regex?", 0.004).
 cache="refresh" skips the lookup and stores the new answer, cache="off" skips
 both. Hits have cache_status hit and cache_hit "semantic" (exact hits: "exact").
 The answer is stored after the reply is sent, so until that's done (usually

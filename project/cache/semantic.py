@@ -398,10 +398,13 @@ def _other_case(asked, question):
     print(True) print in Python?" and "In Python, what does print(true)
     output?" 0.021, "What does grep -i do?" and "What does the grep -I option
     do?" 0.039. A question with both forms ("tar -C and tar -c") still finds
-    one with the same two, in any order. Plain words are left out, as
-    rewordings change their case (How and how, a word moved to the front), so
-    a bare True for true still hits after another change ("Is True a keyword
-    in Python?" and "In Python, is true a keyword?", 0.004)."""
+    one with the same two, in any order. A rewording that writes such a word in
+    another case misses, a word with a hyphen in prose too ("What are the
+    built-in functions in Python?" and "Built-in functions in Python: what are
+    they?", 0.022). Plain words are left out, as rewordings change their case
+    (How and how, a word moved to the front), so a bare True for true still
+    hits after another change ("Is True a keyword in Python?" and "In Python,
+    is true a keyword?", 0.004)."""
     words_a, words_b = _code_words(asked), _code_words(question)
     return any(words_a[word] != words_b[word] for word in words_a.keys() & words_b.keys())
 

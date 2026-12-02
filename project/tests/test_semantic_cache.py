@@ -664,6 +664,9 @@ def test_a_question_that_differs_only_where_the_model_cant_see_is_a_miss(redis_c
         # with an 's
         ("Explain os.Path's role.", "Explain the role os.path plays."),
         ("What is tar -C's argument?", "what is the argument of tar -c"),
+        # a word with a hyphen in prose looks like code too, so this rewording is
+        # turned away, as the README says
+        ("What are the built-in functions in Python?", "Built-in functions in Python: what are they?"),
     ],
 )
 def test_code_in_another_letter_case_is_a_miss(redis_cache, asked, then):
