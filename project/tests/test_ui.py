@@ -48,10 +48,10 @@ def assert_no_images(at):
     assert not any("![" in body for body in bodies), "Markdown would load the image"
 
 
-def get_answer(at, monkeypatch, answer):
-    """Send a prompt, and get `answer` back from the API."""
+def get_answer(at, monkeypatch, answer, **fields):
+    """Send a prompt, and get `answer` back from the API, with `fields` in the reply too."""
     monkeypatch.setattr(requests, "post", lambda url, json, timeout: reply(
-        {"text": answer, "request_id": "r1", "cache_status": "off", "cache_hit": None}
+        {"text": answer, "request_id": "r1", "cache_status": "off", "cache_hit": None, **fields}
     ))
     [prompt] = [t for t in at.text_area if t.label == "Prompt"]
     prompt.input("Explain this code")
@@ -62,6 +62,11 @@ def get_answer(at, monkeypatch, answer):
 def shown(at):
     """The Markdown the answer was shown as, as st.markdown sends it to the browser."""
     return [m.value for m in at.markdown if "leak?d=secret" in m.value]
+
+
+def as_text(markdown):
+    """What Markdown shows for a text of plain text and backslash escapes."""
+    return re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", markdown)
 
 
 @pytest.fixture(autouse=True)
@@ -142,7 +147,7 @@ def test_the_request_timeout_is_at_most_the_longest_the_api_needs(app, monkeypat
     send.click().run()
 
     assert not app.exception
-    assert [e.value for e in app.error] == [
+    assert [as_text(e.value) for e in app.error] == [
         "Could not reach the API: no API at http://localhost:8000/ask",
         "Could not reach the API: no API at http://localhost:8000/kb/pages",  # the Knowledge Hub tab
     ]
@@ -522,8 +527,8 @@ def test_adding_a_page_says_the_index_is_up_to_date_only_when_it_is(app, monkeyp
               "index_version": "v2" if up_to_date else "v1", "chunks": 3, "up_to_date": up_to_date}
 
     def api(method, url, **kwargs):
-        if method == "POST" and url.endswith("/kb/pages"):
-            return reply({"name": "notes.md", "replaced": False, "status": "rebuilding"})
+        if method == "POST" and url.endswith("/kb/pages"):  # Markdown shows __init__ as a bold init
+            return reply({"name": "__init__.md", "replaced": False, "status": "rebuilding"})
         if url.endswith("/kb/status"):
             return reply(status)
         if url.endswith("/kb/pages"):
@@ -532,7 +537,7 @@ def test_adding_a_page_says_the_index_is_up_to_date_only_when_it_is(app, monkeyp
 
     monkeypatch.setattr(requests, "request", api)
     [name] = [t for t in app.text_input if t.label == "Page name"]
-    name.input("notes.md")
+    name.input("__init__.md")
     [text] = [t for t in app.text_area if t.label.startswith("Or paste the content")]
     text.input("# Notes")
     [add] = [b for b in app.button if b.label == "Add page"]
@@ -540,10 +545,10 @@ def test_adding_a_page_says_the_index_is_up_to_date_only_when_it_is(app, monkeyp
 
     out_of_date = "The index doesn't match the pages yet. Rebuild it so /ask uses the current pages."
     if up_to_date:
-        assert [s.value for s in app.success] == ["Added notes.md, the index is up to date."]
+        assert [s.value for s in app.success] == [r"Added \_\_init\_\_\.md, the index is up to date."]
         assert out_of_date not in [w.value for w in app.warning]
     else:  # the index status under the message says the rest
-        assert [s.value for s in app.success] == ["Added notes.md."]
+        assert [s.value for s in app.success] == [r"Added \_\_init\_\_\.md."]
         assert out_of_date in [w.value for w in app.warning]
     assert not app.exception
 
@@ -604,7 +609,7 @@ def test_a_rebuild_that_takes_too_long_is_still_reported_after_the_page_is_drawn
     action(app)
 
     still = "Still rebuilding, press Refresh in a moment."
-    assert [s.value for s in app.success] == messages
+    assert [as_text(s.value) for s in app.success] == messages
     assert still in [w.value for w in app.warning]
     assert not app.exception
 
@@ -650,8 +655,8 @@ def test_an_error_while_waiting_for_a_rebuild_is_shown_after_the_page_is_drawn_a
     monkeypatch.setattr(requests, "request", api)
     action(app)
 
-    assert [s.value for s in app.success] == messages
-    assert [e.value for e in app.error] == errors
+    assert [as_text(s.value) for s in app.success] == messages
+    assert [as_text(e.value) for e in app.error] == errors
     assert [c.value for c in app.code] == code
     assert not app.exception
 
@@ -673,4 +678,160 @@ def test_the_tab_doesnt_ask_for_a_rebuild_while_one_is_going(app, monkeypatch, a
     [kb] = [tab for tab in app.tabs if tab.label == "Knowledge Hub"]
     assert [w.value for w in kb.warning] == warnings
     assert [m.value for m in kb.metric if m.label == "Index"] == ["Rebuilding..."]
+    assert not app.exception
+
+
+# A page put into kb/user_corpus by hand can have an image in its name, and its chunk ids start
+# with the name. Markdown shows these as text, with each ASCII punctuation character escaped.
+PAGE = "![x](https:127.0.0.1:9999?d=secret).md"
+PAGE_AS_TEXT = r"\!\[x\]\(https\:127\.0\.0\.1\:9999\?d\=secret\)\.md"
+LEAK_AS_TEXT = r"\!\[x\]\(http\:\/\/127\.0\.0\.1\:9999\/leak\?d\=secret\)"
+
+
+def markdown_sent(at):
+    """Every text the page sends to the browser to show as Markdown, but the labels and help of
+    its widgets, which ui.py writes itself."""
+    texts = [e.value for kind in (at.markdown, at.caption, at.success, at.info, at.warning, at.error)
+             for e in kind]
+    texts += [text for m in at.metric for text in (m.label, m.value, m.delta)]
+    return texts + [e.label for e in at.expander]
+
+
+def search(at):
+    [question] = [t for t in at.text_input if t.label == "Question"]
+    question.input("notes")
+    [button] = [b for b in at.button if b.label == "Search"]
+    button.click().run()
+
+
+@pytest.mark.parametrize("action, expected", [
+    (lambda at: at.run(), [LEAK_AS_TEXT, f"The last rebuild failed (could not read {PAGE_AS_TEXT}), see logs/app.log."]),
+    (press("Delete"), [f"Removed {PAGE_AS_TEXT}."]),
+    (add_page, [f"Replaced {PAGE_AS_TEXT}."]),
+    (search, [f"{PAGE_AS_TEXT}\\#0 · score 0.900 · added"]),
+], ids=["page-drawn", "delete", "add-a-page", "search"])
+def test_what_the_api_says_about_pages_is_shown_as_text(app, monkeypatch, action, expected):
+    status = {"state": "error", "error": f"could not read {PAGE}", "built_at": None, "seconds": None,
+              "kb_version": "v2", "index_version": "v1", "chunks": LEAK, "up_to_date": False}
+
+    def api(method, url, **kwargs):
+        if url.endswith("/kb/status"):
+            return reply(status)
+        if method == "GET" and url.endswith("/kb/pages"):
+            return reply({"pages": [{"name": PAGE, "source": "user", "chars": 7}], "status": status})
+        if method == "POST" and url.endswith("/kb/pages"):
+            return reply({"name": PAGE, "replaced": True, "status": "rebuilding"})
+        if method == "DELETE":
+            return reply({"name": PAGE, "status": "rebuilding"})
+        if url.endswith("/kb/search"):
+            return reply({"hits": [{"id": f"{PAGE}#0", "score": 0.9, "page": PAGE, "text": "Notes"}]})
+        return no_api()
+
+    monkeypatch.setattr(requests, "request", api)
+    action(app)
+
+    sent = markdown_sent(app)
+    assert set(expected) <= set(sent)
+    assert not [text for text in sent if "![" in text], "Markdown would load the image"
+    # an option of a select box is shown as plain text
+    assert [s.options for s in app.selectbox if s.label == "Remove an added page"] == [[PAGE]]
+    assert not app.exception
+
+
+@pytest.mark.parametrize("request_id, code", [
+    (f"r1` {LEAK} `", f"`` r1` {LEAK} ` ``"),  # its backticks would end a code span of one, before the image
+    # and so would a blank line, which ends the paragraph, or a line that starts a heading. A \r is a
+    # line break too, and a line break in code shows as a space.
+    (f"r1\n\n{LEAK}", f"` r1  {LEAK} `"),
+    (f"r1\r\n\r\n{LEAK}", f"` r1  {LEAK} `"),
+    (f"r1\r\r{LEAK}", f"` r1  {LEAK} `"),
+    (f"r1\n# {LEAK}", f"` r1 # {LEAK} `"),
+], ids=["backticks", "blank-line", "crlf", "cr", "heading"])
+def test_what_the_api_says_about_an_answer_is_shown_as_text(app, monkeypatch, request_id, code):
+    get_answer(app, monkeypatch, "Hi", request_id=request_id, cache_status="hit", cache_hit=LEAK)
+
+    [caption] = [c.value for c in app.caption if " · request_id: " in c.value]
+    assert caption.endswith(f" · request_id: {code}")
+    [info] = [i.value for i in app.info]
+    assert info.startswith(f"This answer came from the **{LEAK_AS_TEXT} cache**, not a fresh generation.")
+    assert not app.exception
+
+
+def test_a_pipeline_typed_in_is_shown_as_text(monkeypatch):
+    monkeypatch.setitem(sys.modules, "compressor", None)  # the UI runs apart from the API's code
+    monkeypatch.setattr(requests, "request", no_api)
+    at = AppTest.from_file(str(UI), default_timeout=30).run()
+    [pipeline] = [t for t in at.text_input if t.label == "Compression pipeline"]
+    pipeline.input(f"x` {LEAK} `")
+    get_answer(at, monkeypatch, "Hi")
+
+    [caption] = [c.value for c in at.caption if " · request_id: " in c.value]
+    assert f" · pipeline: `` x` {LEAK} ` `` · " in caption
+    assert not at.exception
+
+
+# The key is cut to 12 characters, enough for an image after a backtick that ends the code span, or
+# after a blank line, which ends the paragraph and the span with it
+@pytest.mark.parametrize("entry, shown", [
+    ({"key": "`![](//e.co)" + "0" * 52, "input_tokens_raw": LEAK, "input_tokens_compressed": 10,
+      "output_tokens": None},
+     ["`` `![](//e.co)… `` · expires in 10.0 min",
+      f"input tokens {LEAK_AS_TEXT} raw / 10 compressed · output tokens -"]),
+    ({"key": "\n\n![](//e.c)" + "0" * 52, "input_tokens_raw": 10, "input_tokens_compressed": LEAK,
+      "output_tokens": LEAK},
+     ["`   ![](//e.c)… ` · expires in 10.0 min",
+      f"input tokens 10 raw / {LEAK_AS_TEXT} compressed · output tokens {LEAK_AS_TEXT}"]),
+], ids=["backtick", "blank-line"])
+def test_what_the_api_says_about_a_cached_answer_is_shown_as_text(app, monkeypatch, entry, shown):
+    entry = {**entry, "expires_in_seconds": 600, "text": "Cached."}
+    monkeypatch.setattr(requests, "get", lambda url, timeout: reply(
+        {"enabled": True, "entries": [entry], "max_entries": 100, "ttl_seconds": 3600, "semantic": {}}
+    ))
+    press("Load / refresh")(app)
+
+    assert set(shown) <= set(markdown_sent(app))
+    assert not app.exception
+
+
+def down(*args, **kwargs):  # an error that repeats what it was given, like a URL the API redirected to
+    raise requests.ConnectionError(f"no API at {LEAK}")
+
+
+def listed(url, timeout):
+    entry = {"key": "ab" * 32, "expires_in_seconds": 600, "input_tokens_raw": 10,
+             "input_tokens_compressed": 10, "output_tokens": 5, "text": "Cached."}
+    return reply({"enabled": True, "entries": [entry], "max_entries": 100, "ttl_seconds": 3600, "semantic": {}})
+
+
+def send(at):
+    [prompt] = [t for t in at.text_area if t.label == "Prompt"]
+    prompt.input("Hi")
+    [button] = [b for b in at.button if b.label == "Send"]
+    button.click().run()
+
+
+def clear_cache(at):
+    press("Load / refresh")(at)
+    [box] = [c for c in at.checkbox if c.label == "I want to delete every entry in the exact cache"]
+    box.check().run()
+    press("Clear all")(at)
+
+
+@pytest.mark.parametrize("stubs, action, message", [
+    ({"post": down}, send, "Could not reach the API"),
+    ({"get": down}, press("Load summary"), "Could not reach the API"),
+    ({"request": down}, lambda at: at.run(), "Could not reach the API"),
+    ({"get": down}, press("Load / refresh"), "Could not load the cache"),
+    ({"get": listed, "delete": down}, lambda at: [press(label)(at) for label in ("Load / refresh", "Delete")],
+     "Could not delete the entry"),
+    ({"get": listed, "delete": down}, clear_cache, "Could not clear the cache"),
+], ids=["ask", "telemetry", "knowledge-hub", "load-the-cache", "delete-an-entry", "clear-the-cache"])
+def test_errors_are_shown_as_text(app, monkeypatch, stubs, action, message):
+    for name, stub in stubs.items():
+        monkeypatch.setattr(requests, name, stub)
+    action(app)
+
+    sent = markdown_sent(app)
+    assert f"{message}: no API at {LEAK_AS_TEXT}" in sent
+    assert not [text for text in sent if "![" in text], "Markdown would load the image"
     assert not app.exception

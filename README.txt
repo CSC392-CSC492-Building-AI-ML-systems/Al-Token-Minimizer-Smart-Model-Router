@@ -477,4 +477,5 @@ computer only (server.address in .streamlit/config.toml).
 Images in answers, cached answers and KB search hits are shown as text, not loaded,
 Mermaid diagrams as their code, not drawn, and :help[...] as text, not as a help icon whose
 tooltip would show images, so text from the model or a KB page can't make your browser
-send data to another site.
+send data to another site. Page names, request ids, cache keys and errors from the API are
+shown as they are written too, not read as Markdown.

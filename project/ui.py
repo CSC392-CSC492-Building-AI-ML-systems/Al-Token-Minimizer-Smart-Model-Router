@@ -80,7 +80,7 @@ def send_request(body, prompt, compression, cache_mode):
         with st.spinner("Waiting for Gemini..."):
             resp = requests.post(f"{api_url}/ask", json=body, timeout=timeout)
     except requests.RequestException as exc:
-        st.error(f"Could not reach the API: {exc}")
+        st.error(f"Could not reach the API: {literal(exc)}")
         return
     if resp.ok:
         data = resp.json()
@@ -118,7 +118,7 @@ def load_cache():
         st.session_state.cache_data = resp.json()
         st.session_state.cache_error = None
     except (requests.RequestException, ValueError) as exc:
-        st.session_state.cache_error = f"Could not load the cache: {exc}"
+        st.session_state.cache_error = f"Could not load the cache: {literal(exc)}"
  
  
 def delete_cache_entry(key):
@@ -128,7 +128,7 @@ def delete_cache_entry(key):
         deleted = resp.json().get("deleted")
         st.session_state.cache_msg = "Entry deleted." if deleted else "That entry had already expired."
     except (requests.RequestException, ValueError) as exc:
-        st.session_state.cache_msg = f"Could not delete the entry: {exc}"
+        st.session_state.cache_msg = f"Could not delete the entry: {literal(exc)}"
     load_cache()
  
  
@@ -137,7 +137,7 @@ def clear_whole_cache():
         requests.delete(f"{api_url}/cache", timeout=timeout).raise_for_status()
         st.session_state.cache_msg = "Exact cache cleared."
     except requests.RequestException as exc:
-        st.session_state.cache_msg = f"Could not clear the cache: {exc}"
+        st.session_state.cache_msg = f"Could not clear the cache: {literal(exc)}"
     st.session_state.confirm_clear = False
     load_cache()
  
@@ -261,6 +261,32 @@ def show_markdown(text):
     shown as text, and code shows the backslash.
     """
     st.markdown(escape_help(escape_diagrams(escape_images(str(text)))))
+
+
+# An ASCII punctuation character, which Markdown shows as it is after a backslash
+PUNCTUATION = re.compile(r"[!-/:-@\[-`{-~]")
+
+
+def literal(text):
+    """`text` with a backslash before each ASCII punctuation character, so Markdown shows it as
+    it is written.
+
+    For text that isn't Markdown, from the API, the KB or the user, in what Streamlit shows as
+    Markdown: alerts, captions, metrics and expander labels. A page put into kb/user_corpus by
+    hand can have `![x](https:...)` in its name, which the browser would load as an image in
+    the label of a search hit, and an error can repeat what it was given.
+    """
+    return PUNCTUATION.sub(r"\\\g<0>", str(text))
+
+
+def code_span(text):
+    """`text` as a Markdown code span, which shows it as it is written."""
+    # The fence is a run of backticks longer than any in the text, so none of those ends the span,
+    # and the text is on one line: a blank line would end the paragraph, and the span with it, and so
+    # would a line that starts a heading, a list or a quote
+    text = re.sub(r"\r\n?|\n", " ", str(text))
+    fence = "`" * (1 + max(map(len, re.findall("`+", text)), default=0))
+    return f"{fence} {text} {fence}"
 
 
 # ------------------------------------------------------------------ sidebar
@@ -415,15 +441,15 @@ with tab_ask:
     for item in st.session_state.history:
         with st.container(border=True):
             st.caption(
-                f"{item['time']} · pipeline: `{item['compression']}` · cache: `{item['cache_mode']}` · "
+                f"{item['time']} · pipeline: {code_span(item['compression'])} · cache: `{item['cache_mode']}` · "
                 f"kb: `{'on' if item.get('kb') else 'off'}` · "
-                f"request_id: `{item['request_id']}`"
+                f"request_id: {code_span(item['request_id'])}"
             )
             st.caption("🤖 AI-generated answer. It may be inaccurate, check anything important.")
 
             if item["cache_hit"]:
                 st.info(
-                    f"This answer came from the **{item['cache_hit']} cache**, not a fresh generation. "
+                    f"This answer came from the **{literal(item['cache_hit'])} cache**, not a fresh generation. "
                     "It was written for an earlier prompt"
                     + (" that only *means the same* as yours" if item["cache_hit"] == "semantic" else "")
                     + ". If you wanted a different answer, send again with cache set to **refresh** or **off**."
@@ -488,7 +514,7 @@ with tab_telemetry:
         try:
             resp = requests.get(f"{api_url}/telemetry/summary", params=params, timeout=timeout)
         except requests.RequestException as exc:
-            st.error(f"Could not reach the API: {exc}")
+            st.error(f"Could not reach the API: {literal(exc)}")
         else:
             if resp.ok:
                 data = resp.json()
@@ -545,10 +571,13 @@ with tab_cache:
         for entry in cache_data["entries"]:  # most recently used first
             with st.container(border=True):
                 left, right = st.columns([6, 1])
-                left.markdown(f"`{entry['key'][:12]}…` · expires in {entry['expires_in_seconds'] / 60:.1f} min")
+                left.markdown(
+                    f"{code_span(entry['key'][:12] + '…')} · expires in {entry['expires_in_seconds'] / 60:.1f} min"
+                )
                 left.caption(
-                    f"input tokens {entry['input_tokens_raw']} raw / {entry['input_tokens_compressed']} compressed · "
-                    f"output tokens {entry['output_tokens'] if entry['output_tokens'] is not None else '-'}"
+                    f"input tokens {literal(entry['input_tokens_raw'])} raw / "
+                    f"{literal(entry['input_tokens_compressed'])} compressed · output tokens "
+                    f"{literal(entry['output_tokens']) if entry['output_tokens'] is not None else '-'}"
                 )
                 with left.expander("Cached answer"):
                     show_markdown(entry["text"])
@@ -575,7 +604,7 @@ def kb_call(method, path, *, keep_error=False, **kwargs):
     try:
         resp = requests.request(method, f"{api_url}{path}", timeout=timeout, **kwargs)
     except requests.RequestException as exc:
-        error = [f"Could not reach the API: {exc}"]
+        error = [f"Could not reach the API: {literal(exc)}"]
     else:
         if resp.ok:
             return resp.json()
@@ -635,7 +664,7 @@ with tab_kb:
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Pages", len(listing["pages"]))
         c2.metric("Added by users", sum(p["source"] == "user" for p in listing["pages"]))
-        c3.metric("Chunks in index", status["chunks"])
+        c3.metric("Chunks in index", literal(status["chunks"]))
         if status["state"] == "rebuilding":
             c4.metric("Index", "Rebuilding...")
         elif status["state"] == "error":
@@ -646,7 +675,7 @@ with tab_kb:
             c4.metric("Index", "Up to date" if status["up_to_date"] else "Out of date")
 
         if status["state"] == "error":
-            st.error(f"The last rebuild failed ({status['error']}), see logs/app.log.")
+            st.error(f"The last rebuild failed ({literal(status['error'])}), see logs/app.log.")
         elif status["state"] != "rebuilding" and (status["index_version"] is None or not status["up_to_date"]):
             st.warning("The index doesn't match the pages yet. Rebuild it so /ask uses the current pages.")
 
@@ -685,9 +714,9 @@ with tab_kb:
                 # "ready" is only the state of the server worker that answered, which may not be
                 # the one rebuilding the index for this page
                 if done is not None and done["state"] == "ready" and done["up_to_date"]:
-                    st.session_state.kb_message = f"{verb} {saved['name']}, the index is up to date."
+                    st.session_state.kb_message = f"{verb} {literal(saved['name'])}, the index is up to date."
                 else:  # the status under the message says whether the index matches the pages
-                    st.session_state.kb_message = f"{verb} {saved['name']}."
+                    st.session_state.kb_message = f"{verb} {literal(saved['name'])}."
                 st.rerun()
 
     # ------------------------------------------------------------- the pages
@@ -710,7 +739,7 @@ with tab_kb:
             if d2.button("Delete", type="secondary"):
                 if kb_call("DELETE", f"/kb/pages/{quote(to_delete)}") is not None:
                     wait_for_index()
-                    st.session_state.kb_message = f"Removed {to_delete}."
+                    st.session_state.kb_message = f"Removed {literal(to_delete)}."
                     st.rerun()
 
     # ------------------------------------------------------------- try it
@@ -725,6 +754,6 @@ with tab_kb:
         if found is not None:
             added = {p["name"] for p in listing["pages"] if p["source"] == "user"} if listing else set()
             for hit in found["hits"]:
-                label = f"{hit['id']} · score {hit['score']:.3f}" + (" · added" if hit["page"] in added else "")
+                label = f"{literal(hit['id'])} · score {hit['score']:.3f}" + (" · added" if hit["page"] in added else "")
                 with st.expander(label, expanded=True):
                     show_markdown(hit["text"])
