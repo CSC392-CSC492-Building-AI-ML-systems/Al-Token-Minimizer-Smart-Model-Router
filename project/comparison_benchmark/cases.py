@@ -256,7 +256,7 @@ CASES = (
         ),
         "paraphrase": _with_app(
             "How can I let clients call GET /items without ?q= in the FastAPI app below, "
-            "instead of getting an error?"
+            "instead of getting a 'Field required' error?"
         ),
         "expected_evidence": "q: str | None = None",
         "expected_answer_evidence": "None",
