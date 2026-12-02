@@ -9,6 +9,7 @@ import ipaddress
 import json
 import socket
 import textwrap
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -426,3 +427,68 @@ def test_adding_a_page_says_the_index_is_up_to_date_only_when_it_is(app, monkeyp
         assert [s.value for s in app.success] == ["Added notes.md."]
         assert out_of_date in [w.value for w in app.warning]
     assert not app.exception
+
+
+def stay_rebuilding(monkeypatch):
+    """Stub the /kb endpoints with an index that keeps rebuilding, and a clock that is past
+    the UI's wait for the rebuild once it has asked for the status."""
+    clock = [0.0]
+    status = {"state": "rebuilding", "error": None, "built_at": None, "seconds": None, "kb_version": "v2",
+              "index_version": "v1", "chunks": 3, "up_to_date": False}
+
+    def api(method, url, **kwargs):
+        if url.endswith("/kb/status"):
+            clock[0] += 1000
+            return reply(status)
+        if method == "GET" and url.endswith("/kb/pages"):
+            return reply({"pages": [{"name": "notes.md", "source": "user", "chars": 7}], "status": status})
+        if method == "POST" and url.endswith("/kb/pages"):
+            return reply({"name": "notes.md", "replaced": False, "status": "rebuilding"})
+        if method == "POST" and url.endswith("/kb/rebuild"):
+            return reply({"status": "rebuilding"})
+        if method == "DELETE" and url.endswith("/kb/pages/notes.md"):
+            return reply({"name": "notes.md", "status": "rebuilding"})
+        return no_api()
+
+    sleep = time.sleep
+    monkeypatch.setattr(requests, "request", api)
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda seconds: sleep(min(seconds, 0.01)))
+
+
+def add_page(at):
+    [name] = [t for t in at.text_input if t.label == "Page name"]
+    name.input("notes.md")
+    [text] = [t for t in at.text_area if t.label.startswith("Or paste the content")]
+    text.input("# Notes")
+    [add] = [b for b in at.button if b.label == "Add page"]
+    add.click().run()
+
+
+def press(label):
+    def action(at):
+        at.run()  # the buttons are there once the pages are listed
+        [button] = [b for b in at.button if b.label == label]
+        button.click().run()
+    return action
+
+
+# Each of these draws the page again once the wait is over, and the warning has to be there then
+@pytest.mark.parametrize("action, messages", [
+    (add_page, ["Added notes.md."]),
+    (press("Rebuild index"), []),
+    (press("Delete"), ["Removed notes.md."]),
+], ids=["add-a-page", "rebuild", "delete"])
+def test_a_rebuild_that_takes_too_long_is_still_reported_after_the_page_is_drawn_again(
+        app, monkeypatch, action, messages):
+    stay_rebuilding(monkeypatch)
+    action(app)
+
+    still = "Still rebuilding, press Refresh in a moment."
+    assert [s.value for s in app.success] == messages
+    assert still in [w.value for w in app.warning]
+    assert not app.exception
+
+    app.run()  # shown once, like the message
+    assert not app.success
+    assert still not in [w.value for w in app.warning]

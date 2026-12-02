@@ -595,7 +595,11 @@ def kb_call(method, path, **kwargs):
 
 
 def wait_for_index(limit_seconds=180):
-    """After a change, wait until the background rebuild is done."""
+    """After a change, wait until the background rebuild is done.
+
+    Every caller draws the page again right after (st.rerun), which wipes what is shown here,
+    so the warning that the rebuild is still going is kept for the tab to show, like kb_message.
+    """
     with st.spinner("Rebuilding the knowledge-base index (embedding the pages)..."):
         deadline = time.monotonic() + limit_seconds
         while time.monotonic() < deadline:
@@ -603,7 +607,7 @@ def wait_for_index(limit_seconds=180):
             if status is None or status["state"] != "rebuilding":
                 return status
             time.sleep(1)
-    st.warning("Still rebuilding, press Refresh in a moment.")
+    st.session_state.kb_warning = "Still rebuilding, press Refresh in a moment."
     return None
 
 
@@ -614,6 +618,8 @@ with tab_kb:
     )
     if msg := st.session_state.pop("kb_message", None):
         st.success(msg)
+    if warning := st.session_state.pop("kb_warning", None):
+        st.warning(warning)
 
     listing = kb_call("GET", "/kb/pages")
     if listing is not None:
