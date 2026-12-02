@@ -1,7 +1,11 @@
 """Single-turn questions used by the RAG comparison benchmark.
 
 Add a case to CASES to run the same baseline, proxy, exact-cache, and
-semantic-cache checks for another question and its paraphrase.
+semantic-cache checks for another question and its paraphrase. A paraphrase
+has its question's semantic-cache scope (cache.semantic needs code, numbers and
+operators, among other things, to be the same), so its semantic step is about
+how close the wording is. That's also why the long-app questions say "an error"
+rather than giving its status code.
 
 The long-app cases paste a whole FastAPI app (LONG_APP, about 170 lines) after
 the question, the way people ask about their own code, so code compression has
@@ -177,7 +181,7 @@ def _with_app(question):
 
 
 CASES = (
-        {
+    {
         "id": "code-heavy-json-endpoint",
         "question": "Show a Python example of a FastAPI POST endpoint that accepts a JSON request body validated with a Pydantic item model.",
         "paraphrase": "How do I define a Pydantic schema and use it to receive JSON data in a POST route?",
@@ -206,7 +210,7 @@ CASES = (
     {
         "id": "cors-cross-origin",
         "question": "My React app on another port can't call my API, what do I set up?",
-        "paraphrase": "How do I configure CORS so my React frontend on another port can call the API?",
+        "paraphrase": "How do I configure CORS when my React frontend on another port can't call the API?",
         "expected_evidence": "allow_origins",
         # A one-sentence answer names the middleware, not its allow_origins argument
         "expected_answer_evidence": "CORSMiddleware",
@@ -232,12 +236,12 @@ CASES = (
     {
         "id": "long-app-route-order",
         "question": _with_app(
-            "In my FastAPI app below, GET /users/me returns a 422 error saying user_id must be "
-            "an integer. Why does that happen and how do I fix it?"
+            "In my FastAPI app below, GET /users/me returns an error saying user_id must be an "
+            "integer. Why does that happen and how do I fix it?"
         ),
         "paraphrase": _with_app(
-            "Why is my /users/me route being matched by /users/{user_id} in the FastAPI app "
-            "below, and how do I fix it?"
+            "Why is my /users/me route being matched by the user_id route in the FastAPI app "
+            "below, giving an error, and how do I fix it?"
         ),
         "expected_evidence": "/users/me",
         "expected_answer_evidence": "/users/me",
@@ -247,12 +251,12 @@ CASES = (
     {
         "id": "long-app-optional-query",
         "question": _with_app(
-            "In my FastAPI app below, calling GET /items without ?q= returns a 422 'Field "
-            "required' error. How do I make the q query parameter optional?"
+            "In my FastAPI app below, calling GET /items without ?q= returns a 'Field required' "
+            "error. How do I make the q query parameter optional?"
         ),
         "paraphrase": _with_app(
-            "How can I let clients call GET /items in the FastAPI app below without passing "
-            "the q query parameter?"
+            "How can I let clients call GET /items without ?q= in the FastAPI app below, "
+            "instead of getting an error?"
         ),
         "expected_evidence": "q: str | None = None",
         "expected_answer_evidence": "None",
@@ -266,7 +270,7 @@ CASES = (
             "without starting the server?"
         ),
         "paraphrase": _with_app(
-            "How can I test POST /orders in the FastAPI app below from pytest, without "
+            "How can I test create_order in the FastAPI app below from pytest, without "
             "running uvicorn?"
         ),
         "expected_evidence": "TestClient",

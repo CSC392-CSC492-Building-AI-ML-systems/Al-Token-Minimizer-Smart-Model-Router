@@ -29,6 +29,8 @@ def main():
     - ``generated_at``: UTC timestamp when the report was created.
     - ``model``: Gemini model used by both direct and proxy requests.
     - ``context_mode``: Whether KB passages are fixed or retrieved per question.
+    - ``semantic_cache_distance_threshold``: Distance threshold the semantic
+      cache ran at for every case: its default, whatever .env says.
     - ``kb``: KB index metadata, with ``version`` as the corpus hash and
       ``strategy`` as the chunking/retrieval strategy.
     - ``complete``: False if the run stopped early; ``cases`` then has the

@@ -40,14 +40,16 @@ def test_save_report_writes_run_metadata_and_cases(tmp_path, monkeypatch):
         "gemini-test",
         "semantic",
         {"kb_version": "v1"},
+        0.04,
     )
 
     assert report_path.parent.parent == tmp_path
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    assert report["report_version"] == 5
+    assert report["report_version"] == 6
     assert report["complete"] is True and report["error"] is report["failed_case"] is None
     assert report["model"] == "gemini-test"
     assert report["context_mode"] == "fixed"
+    assert report["semantic_cache_distance_threshold"] == 0.04
     assert report["kb"] == {"version": "v1", "strategy": "semantic"}
     assert report["cases"] == results
 
@@ -78,6 +80,20 @@ def test_long_app_cases_put_the_question_before_compactable_code():
             assert prompt.index("?") < prompt.index("```python")
             assert LONG_APP in prompt
             assert len(compress_code_blocks(prompt)) < len(prompt)
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case["id"] for case in CASES])
+def test_a_paraphrase_has_its_questions_semantic_cache_scope(case):
+    # by cache.semantic's own rules (the same code, numbers and operators, among other things).
+    # With another scope the paraphrase misses at any threshold, so its case would check those
+    # rules and not how close its wording is. The system prompt, and in fixed mode the chunks,
+    # are the question's too
+    from cache import semantic
+    from compressor.pipeline import Prompt
+
+    question = Prompt(case["question"], case["system"])
+    paraphrase = Prompt(case["paraphrase"], case["system"])
+    assert semantic._scope(paraphrase, "model") == semantic._scope(question, "model")
 
 
 @pytest.mark.parametrize("context_mode", ["fixed", "per-question"])
@@ -320,6 +336,7 @@ def test_a_failed_case_keeps_the_report_of_the_cases_before_it(tmp_path, monkeyp
 
     os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs one at import
     import main
+    from cache import semantic
     from comparison_benchmark.setup import FREE_GEMINI_MODEL
 
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)  # not the developer's .env
@@ -345,6 +362,7 @@ def test_a_failed_case_keeps_the_report_of_the_cases_before_it(tmp_path, monkeyp
     assert report["cases"] == [{"case_id": CASES[0]["id"]}]  # paid for already
     assert report["failed_case"] == CASES[1]["id"]
     assert report["error"] == "RuntimeError: Proxy request failed with HTTP 429"
+    assert report["semantic_cache_distance_threshold"] == semantic.DEFAULT_DISTANCE_THRESHOLD
 
 
 @pytest.mark.parametrize("error", ["ConnectionError", "TimeoutError"], ids=["refused", "no answer"])
@@ -373,6 +391,44 @@ def test_a_redis_that_cant_be_used_stops_the_run_before_any_case(tmp_path, monke
 
     with pytest.raises(RuntimeError, match="needs Redis Stack"):
         benchmark_run.run()
+
+
+def test_the_cases_run_at_the_semantic_caches_default_threshold(tmp_path, monkeypatch):
+    # the proxy's as shipped, not .env's, so reports from different machines compare. It was
+    # pinned to 0.1, which stayed when the default became 0.04
+    import dotenv
+
+    os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs one at import
+    import main
+    from cache import semantic
+    from comparison_benchmark.setup import FREE_GEMINI_MODEL
+
+    monkeypatch.setenv("SEMANTIC_CACHE_DISTANCE_THRESHOLD", "0.3")  # from .env or the shell
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)  # not the developer's .env
+    monkeypatch.setattr(benchmark_run, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(benchmark_run, "setup_gemini", lambda: (object(), FREE_GEMINI_MODEL))
+    monkeypatch.setattr(benchmark_run, "setup_kb", lambda: ({"strategy": "semantic", "kb_version": "v1"}, None))
+    monkeypatch.setattr(main, "MODEL", FREE_GEMINI_MODEL)
+    monkeypatch.setattr(main, "SEMANTIC_CACHE_ENABLED", True)
+    made_with, ran_at = [], []
+    # warm_up makes the semantic cache, with the threshold it reads then
+    monkeypatch.setattr(semantic, "warm_up", lambda: made_with.append(semantic._distance_threshold()))
+
+    def run_case(case, *args, **kwargs):
+        ran_at.append(semantic._distance_threshold())
+        return {"case_id": case["id"]}
+
+    monkeypatch.setattr(benchmark_run, "run_case", run_case)
+
+    benchmark_run.run()
+
+    default = semantic.DEFAULT_DISTANCE_THRESHOLD
+    assert set(made_with) == {default}  # (the proxy's startup calls warm_up too)
+    assert ran_at == [default] * len(CASES)
+    assert os.environ["SEMANTIC_CACHE_DISTANCE_THRESHOLD"] == "0.3"  # as it was before the run
+    [path] = tmp_path.glob("*/report.json")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["semantic_cache_distance_threshold"] == default
 
 
 def test_the_benchmark_kb_is_the_base_pages_only(monkeypatch, tmp_path):

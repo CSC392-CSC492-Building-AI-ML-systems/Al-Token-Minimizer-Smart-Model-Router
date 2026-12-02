@@ -9,6 +9,10 @@ mode controls whether the paraphrase uses the original question's retrieved
 passages or retrieves its own. Net token savings use provider-reported usage;
 compression token estimates are reported separately.
 
+The semantic cache runs at its default distance threshold, recorded in the
+report, whatever .env says, so a paraphrase further from its question than that
+is a miss, as with the proxy's defaults.
+
 The ``answer_checks`` verify that each direct, generated, and cached answer
 contains ``expected_answer_evidence`` (or ``expected_evidence`` when no separate
 answer evidence is configured) as a case-insensitive substring. Retrieval
@@ -494,6 +498,7 @@ def run(context_mode="fixed"):
     if context_mode not in CONTEXT_MODES:
         raise ValueError(f"Unknown context mode {context_mode!r}; expected one of {CONTEXT_MODES}")
 
+    from cache.semantic import DEFAULT_DISTANCE_THRESHOLD
     from dotenv import load_dotenv
 
     load_dotenv()
@@ -506,7 +511,8 @@ def run(context_mode="fixed"):
     previous_environment = {name: os.environ.get(name) for name in environment_settings}
     for name in environment_settings[:3]:
         os.environ[name] = "true"
-    os.environ["SEMANTIC_CACHE_DISTANCE_THRESHOLD"] = "0.1"
+    # The proxy's default, not .env's, so reports from different machines compare
+    os.environ["SEMANTIC_CACHE_DISTANCE_THRESHOLD"] = str(DEFAULT_DISTANCE_THRESHOLD)
 
     direct_client, model = setup_gemini()
     if model != FREE_GEMINI_MODEL:
@@ -520,11 +526,11 @@ def run(context_mode="fixed"):
     except BaseException as exc:  # Ctrl+C too
         if results:  # those calls are paid for
             failed_case = CASES[len(results)]["id"] if len(results) < len(CASES) else None
-            _save_report(results, model, strategy, metadata, context_mode,
+            _save_report(results, model, strategy, metadata, DEFAULT_DISTANCE_THRESHOLD, context_mode,
                          error=f"{type(exc).__name__}: {exc}", failed_case=failed_case)
         raise
     else:
-        _save_report(results, model, strategy, metadata, context_mode)
+        _save_report(results, model, strategy, metadata, DEFAULT_DISTANCE_THRESHOLD, context_mode)
         return results
     finally:
         for name, value in previous_environment.items():
@@ -534,9 +540,13 @@ def run(context_mode="fixed"):
                 os.environ[name] = value
 
 
-def _save_report(results, model, strategy, metadata, context_mode="fixed", error=None, failed_case=None):
+def _save_report(
+    results, model, strategy, metadata, distance_threshold,
+    context_mode="fixed", error=None, failed_case=None,
+):
     """Write chart-friendly JSON to a unique, persistent folder for this run.
 
+    `distance_threshold` is the semantic cache's threshold the cases ran at.
     `error` is set when the run stopped early: `results` are the cases before it
     (`failed_case`, None if it happened after the last one).
     """
@@ -544,11 +554,12 @@ def _save_report(results, model, strategy, metadata, context_mode="fixed", error
     output_dir = RESULTS_DIR / run_id
     output_dir.mkdir(parents=True, exist_ok=False)
     report = {
-        "report_version": 5,
+        "report_version": 6,
         "run_id": run_id,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "model": model,
         "context_mode": context_mode,
+        "semantic_cache_distance_threshold": distance_threshold,
         "kb": {
             "version": metadata["kb_version"],
             "strategy": strategy,
