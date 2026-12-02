@@ -432,10 +432,12 @@ class TestSeveralProcessesOnWindows(unittest.TestCase):
         self.assertEqual(self.errors, [])
         for handler in (a, b, c):
             self.assertGreater(handler.rolloverAt, time.time())  # rotates again next midnight
-            handler.rolloverAt = int(time.time()) - 1  # which has passed now
-        log(c, "c2")  # the first of them to log renames app.log again
-        log(a, "a5")
-        log(b, "b4")
+        # the clock moves on to it (moving rolloverAt back instead would name the file
+        # after yesterday in the first seconds after a midnight)
+        with mock.patch("time.time", return_value=max(h.rolloverAt for h in (a, b, c))):
+            log(c, "c2")  # the first of them to log renames app.log again
+            log(a, "a5")
+            log(b, "b4")
 
         self.assertEqual(
             self.files(),
@@ -551,8 +553,8 @@ class TestSeveralProcessesOnWindows(unittest.TestCase):
             self.open_elsewhere.remove(reading)
         self.assertEqual(self.files().get("app.log"), ["today"])
         self.assertTrue(oldest.exists())
-        a.rolloverAt = int(time.time()) - 1  # the next midnight
-        log(a, "tomorrow")
+        with mock.patch("time.time", return_value=a.rolloverAt):  # the next midnight
+            log(a, "tomorrow")
 
         self.assertFalse(oldest.exists())
         self.assertEqual(len(list(self.folder.glob("app.log.*"))), DAYS_TO_KEEP)
