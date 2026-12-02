@@ -371,6 +371,49 @@ def test_a_question_with_a_number_has_to_be_the_same_exactly(redis_cache, asked,
 @pytest.mark.parametrize(
     ("asked", "then"),
     [
+        # bge-small puts these 0.007 to 0.038 apart, under the 0.04 threshold
+        ("What is (x + y) * z?", "What is x + y * z?"),
+        ("What is (x + y) * z?", "What is x + (y * z)?"),
+        ("What does print((a, b)) output?", "What does print(a, b) output?"),
+        ("In Python, what is x[i][j]?", "In Python, what is x[i, j]?"),
+        ("What does d[key] return in Python?", "What does d(key) return in Python?"),
+        ("In Python, what is x[:n]?", "In Python, what is x[::n]?"),
+        ("In numpy, what does x[a:b] select?", "In numpy, what does x[a,b] select?"),
+        ("In this proof, does a ≤ b follow from the lemma?", "In this proof, does a ≥ b follow from the lemma?"),
+        ("Is a · b the dot product of a and b?", "Is a × b the dot product of a and b?"),
+        ("What is (x plus y) times z?", "What is x plus y times z?"),
+        ("Simplify x plus x. Reply with only the result.", "Simplify x times x. Reply with only the result."),
+        ("Simplify x PLUS x. Reply with only the result.", "Simplify x TIMES x. Reply with only the result."),
+        ("Simplify x divided by x. Reply with only the result.", "Simplify x multiplied by x. Reply with only the result."),
+    ],
+)
+def test_brackets_math_symbols_and_operator_words_have_to_be_the_same_too(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the first answer")
+
+    assert real_lookup(Prompt(then), "m") is None
+    assert real_lookup(Prompt(asked), "m") == "the first answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
+        # bge-small puts these 0.002 to 0.009 apart, closer than most rewordings
+        ("What does print('x') output?", "What does print(x) output?"),
+        ('What does print("x") output in Python?', "What does print(x) output in Python?"),
+        ("What is the type of 'True' in Python?", "What is the type of True in Python?"),
+        ("In C, what does sizeof('a') return?", 'In C, what does sizeof("a") return?'),
+    ],
+)
+def test_quote_marks_have_to_be_the_same_too(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the first answer")
+
+    assert real_lookup(Prompt(then), "m") is None
+    assert real_lookup(Prompt(asked), "m") == "the first answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
         # cache.evaluate's rewordings that hit at 0.04 with bge-small
         ("How do I reset my password?", "how can I reset my password"),
         ("How do I enable CORS in FastAPI?", "How can I turn on CORS for my FastAPI app?"),
@@ -380,6 +423,11 @@ def test_a_question_with_a_number_has_to_be_the_same_exactly(redis_cache, asked,
         ("How do I give a query parameter a default value?", "How do I set a default for a query parameter?"),
         # inline code without a number is compared by meaning
         ("In Python, what does `print(x)` print?", "In Python, what does `print(x)` output?"),
+        # a colon before a space isn't an operator
+        ("In Python: how do I print a list?", "In Python, how do I print a list?"),
+        # the same operators in another letter case, or with curly quotes
+        ("What is x Plus y?", "what is x plus y"),
+        ("What is the type of 'True' in Python?", "What is the type of ‘True’ in Python?"),
     ],
 )
 def test_rewordings_still_hit(redis_cache, asked, then):

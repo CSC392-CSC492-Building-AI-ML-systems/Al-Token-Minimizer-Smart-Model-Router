@@ -14,7 +14,9 @@ out of the embedding and has to be the same exactly, like the chunks, as does
 all of the rest if it has more than one line or a number: lines pasted outside
 a block (code, a document, an error) can't be told from the question, and the
 model puts "at least 10" closer to "at most 10" than most rewordings are.
-Otherwise the operators in the rest have to be the same, in the same order.
+Otherwise the operators in the rest (symbols, brackets, quote marks, words
+like plus) have to be the same, in the same order, as the model barely tells
+"(x + y) * z" from "x + y * z" either.
 A question over QUESTION_TOKENS without its code blocks is
 neither stored nor looked up: pasted text that long outweighs the question in
 the embedding, so another question about the same text would match it. A paste
@@ -69,7 +71,14 @@ RETRY_SECONDS = 30  # how long lookups and stores skip a Redis that didn't conne
 # it, or to the end of the text.
 _CODE_BLOCK = re.compile(r"^[ \t]*(`{3,})[^`\n]*$.*?(?:^[ \t]*\1`*[ \t\r]*$|\Z)", re.MULTILINE | re.DOTALL)
 _INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
-_OPERATORS = re.compile(r"[-+*/%^=<>!&|~]")
+_OPERATORS = re.compile(
+    r"[-+*/%^=<>!&|~()\[\]{}×÷±·¬∀-⋿]"  # ∀-⋿: Unicode's math operators (≤ ≥ ∈ ...)
+    r"|:(?!\s|$)"  # a colon with no space after it (x[:n] vs x[::n])
+    r"|(?<!\w)['\"‘’“”]|['\"‘’“”](?!\w)"  # a quote mark, but not an apostrophe in a word (don't)
+    r"|\b(?:plus|minus|times|multiplied|divided|modulo|squared|cubed)\b",
+    re.IGNORECASE,
+)
+_STRAIGHT_QUOTES = str.maketrans("‘’“”", "''\"\"")  # a curly quote counts as the straight one
 _NUMBER_WORDS = re.compile(
     r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen"
     r"|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million"
@@ -229,7 +238,12 @@ def _exact(text):
     the question; and the model barely sees what changes around a number
     ("Should the limit be at least 10?" and "... at most 10?" are 0.017 apart,
     the same with ten 0.018). Otherwise its `inline code` and the operators in
-    the rest, in the same order."""
+    the rest, in the same order: symbols, brackets, quote marks other than an
+    apostrophe in a word (a curly one counts as the straight one), a colon with
+    no space after it and the words plus, minus, times, multiplied, divided,
+    modulo, squared and cubed, which the model barely tells apart either
+    ("(x + y) * z" and "x + y * z" are 0.028 apart, "d[key]" and "d(key)"
+    0.012, "print('x')" and "print(x)" 0.009)."""
     blocks = [match.group() for match in _CODE_BLOCK.finditer(text)]
     rest = _CODE_BLOCK.sub(" ", text)
     prose = _INLINE_CODE.sub(" ", rest)
@@ -237,7 +251,8 @@ def _exact(text):
     if len(lines) > 1 or _has_number(rest):
         return [blocks, rest]
     inline = [match.group() for match in _INLINE_CODE.finditer(rest)]
-    return [blocks, inline, _OPERATORS.findall(prose)]
+    operators = [operator.casefold().translate(_STRAIGHT_QUOTES) for operator in _OPERATORS.findall(prose)]
+    return [blocks, inline, operators]
 
 
 def _tokens(text):
