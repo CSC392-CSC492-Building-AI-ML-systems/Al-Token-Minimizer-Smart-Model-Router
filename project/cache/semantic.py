@@ -20,8 +20,10 @@ like plus) have to be the same, in the same order, as the model barely tells
 (not, no, never, n't ...): "is empty" and "is not empty" are as close.
 A hit is turned away, too, when it may ask the opposite: when two words trade
 places around another ("Is Python faster than Java?" and "Is Java faster than
-Python?"), or a word only one question has is a word only the other has with
-un, in, im, il, ir, non or dis in front ("thread safe" and "thread unsafe").
+Python?"), a word only one question has is a word only the other has with
+un, in, im, il, ir, non or dis in front ("thread safe" and "thread unsafe"),
+or one has more of the word and and fewer of or ("admins and active" and
+"admins or active").
 What these leave, like a word swapped for its opposite with no shared root
 (true and false, faster and slower), a negation or an amount they don't know
 (isnt, hardly, a dozen) or a comma for a colon ({a: b} and {a, b}), is as close
@@ -319,9 +321,20 @@ def _opposite(asked, question):
     i ...?" 0.026): around a word each has once that stays between them, or
     with the same words between them. A phrase moved to the front has no word
     that stays between it and the words it passes, so "In Python, how do I
-    reverse a list?" still finds "How do I reverse a list in Python?"."""
+    reverse a list?" still finds "How do I reverse a list in Python?".
+    It may ask the opposite, too, when one has more of the word and and fewer of
+    the word or than the other ("In SQL, how do I select users who are admins
+    and active?" and "... admins or active?" are 0.002 apart, "What does True
+    and False return in Python?" and "... True or False ...?" 0.018). Only ands
+    added or dropped, or only ors, aren't turned away, as rewordings do that
+    ("How do I sort and dedupe a list?" and "How do I dedupe a sorted list?",
+    0.035). A choice reworded with and for or is turned away too, though it
+    asks the same ("Should I use tabs or spaces in Python?" and "Tabs and
+    spaces in Python: which should I use?", 0.020)."""
     words_a, words_b = _words(asked), _words(question)
     count_a, count_b = Counter(words_a), Counter(words_b)
+    if (count_a["and"] - count_b["and"]) * (count_a["or"] - count_b["or"]) < 0:  # more ands and fewer ors
+        return True
     once = [word for word in words_a if count_a[word] == count_b[word] == 1]  # in the order of `asked`
     place = {word: words_b.index(word) for word in once}  # where each is in `question`
     for i, first in enumerate(once):
@@ -503,7 +516,7 @@ def _cli_check(args):
     threshold = _distance_threshold()
     print(
         f"Closest entries to {question!r} (a hit needs distance <= {threshold}, the same scope, "
-        "and no words swapped or with a negative prefix):\n"
+        "and no words swapped, negative prefix or and swapped for or):\n"
     )
     print(f"{'distance':>8}  {'':<6}  {'scope':<8}  {'prompt':<50}  response")
     for hit in hits:

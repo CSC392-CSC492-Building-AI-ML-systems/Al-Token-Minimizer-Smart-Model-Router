@@ -13,8 +13,8 @@ distance, as Redis does, so this needs the embedding model but not Redis or
 Gemini. A case is a hit when the distance is at or under the threshold. Two
 questions the cache turns away whatever their distance (other code, operators
 or negations, other words around a number, two words swapped, a word with a
-negative prefix) never hit: their distance shows as inf (null in --json, as
-JSON has no infinity).
+negative prefix, and for or) never hit: their distance shows as inf (null in
+--json, as JSON has no infinity).
 
     hit rate        share of "should hit" cases that hit (higher saves more)
     false hit rate  share of "should not hit" cases that hit (each one returns

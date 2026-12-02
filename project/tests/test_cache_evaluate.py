@@ -56,8 +56,11 @@ def test_questions_the_cache_turns_away_never_hit_like_in_the_cache():
         ("Is Python faster than Java?", "Is Java faster than Python?"),
         ("Is FastAPI thread safe?", "Is FastAPI thread unsafe?"),
         ("In Python, how do I reverse a list?", "How do I reverse a list in Python?"),
+        ("How do I select users who are admins and active?", "How do I select users who are admins or active?"),
     ]
-    assert evaluate.distances(embed_many, cases) == [math.inf, math.inf, math.inf, 0, math.inf, math.inf, math.inf, 0]
+    assert evaluate.distances(embed_many, cases) == [
+        math.inf, math.inf, math.inf, 0, math.inf, math.inf, math.inf, 0, math.inf
+    ]
 
 
 def test_evaluate_lists_misses_and_wrong_hits(monkeypatch):

@@ -277,10 +277,13 @@ many negations (not, no, never, none, nothing, nobody, nowhere, neither, nor,
 without, cannot, non, n't: "How do I check if a list is empty?" and "... is not
 empty?" are 0.020 apart). A hit is also turned away when the stored question
 may ask the opposite: when two words trade places around another ("Is Python
-faster than Java?" and "Is Java faster than Python?" are 0.005 apart), or a
-word only one question has is a word only the other has with un, in, im, il,
-ir, non or dis in front ("Is FastAPI thread safe?" and "... thread unsafe?",
-0.030). Words like is, do, what, it, a and I may trade places, as rewordings
+faster than Java?" and "Is Java faster than Python?" are 0.005 apart), a word
+only one question has is a word only the other has with un, in, im, il, ir,
+non or dis in front ("Is FastAPI thread safe?" and "... thread unsafe?",
+0.030), or one has more of the word and and fewer of or than the other ("In
+SQL, how do I select users who are admins and active?" and "... admins or
+active?", 0.002), but ands or ors added or dropped on their own still hit.
+Words like is, do, what, it, a and I may trade places, as rewordings
 move them, and so may a phrase moved to the front: "In Python, how do I reverse
 a list?" still finds "How do I reverse a list in Python?". Two words of one
 letter may not, as those are names ("Is a greater than b?" and "Is b greater
@@ -289,9 +292,10 @@ number ("What's 17 + 25?" for "What is 17 + 25?", or a name like `utf8`), drops
 a bracket, a quote or an operator word ("zip()" and "zip", "the 'yield'
 keyword" and "the yield keyword"), says a negation another way ("can't find"
 and "fails to find"), names two things in the other order ("Should I use Flask
-or FastAPI?" and "... FastAPI or Flask?"), trades I and a around another word
-("Do I really need a database?" and "Is a database really something I need?"),
-or has into for to.
+or FastAPI?" and "... FastAPI or Flask?") or with and for or ("Should I use
+tabs or spaces in Python?" and "Tabs and spaces in Python: which should I
+use?"), trades I and a around another word ("Do I really need a database?" and
+"Is a database really something I need?"), or has into for to.
 A question over 64 tokens (about 45 words) without its code blocks skips the
 semantic cache: pasted text that long outweighs the question, so another
 question about the same text would look the same. A paste on the question's

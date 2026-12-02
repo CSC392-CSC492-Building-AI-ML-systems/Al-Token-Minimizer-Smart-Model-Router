@@ -485,6 +485,66 @@ def test_a_word_against_the_same_word_with_a_negative_prefix_is_a_miss(redis_cac
 @pytest.mark.parametrize(
     ("asked", "then"),
     [
+        # bge-small puts these 0.001 to 0.018 apart, closer than most rewordings
+        ("How do I find files modified today and owned by root?", "How do I find files modified today or owned by root?"),
+        ("How do I find files modified today or owned by root?", "How do I find files modified today and owned by root?"),
+        (
+            "In SQL, how do I select users who are admins and active?",
+            "In SQL, how do I select users who are admins or active?",
+        ),
+        (
+            "In SQL, how do I select users who are admins or active?",
+            "In SQL, how do I select users who are admins and active?",
+        ),
+        ("What does True and False return in Python?", "What does True or False return in Python?"),
+        ("What does True or False return in Python?", "What does True and False return in Python?"),
+        ("How do I grep for lines that match foo and bar?", "How do I grep for lines that match foo or bar?"),
+        ("How do I grep for lines that match foo or bar?", "How do I grep for lines that match foo and bar?"),
+        # in capitals too
+        (
+            "How do I filter rows where status is paid AND region is EU?",
+            "How do I filter rows where status is paid OR region is EU?",
+        ),
+        # also with another and, which leaves one more and and one fewer or
+        (
+            "How do I find files modified today or owned by root and delete them?",
+            "How do I find files modified today and owned by root and delete them?",
+        ),
+        # an and and an or that trade places are two words swapped
+        (
+            "In SQL, how do I select users who are admins or active and verified?",
+            "In SQL, how do I select users who are admins and active or verified?",
+        ),
+        # a choice reworded with and for or asks the same, but is turned away too
+        # (0.020), as the README says
+        ("Should I use tabs or spaces in Python?", "Tabs and spaces in Python: which should I use?"),
+    ],
+)
+def test_a_question_with_and_for_or_is_a_miss(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the first answer")
+
+    assert real_lookup(Prompt(then), "m") is None
+    assert real_lookup(Prompt(asked), "m") == "the first answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
+        # bge-small puts these 0.020 and 0.035 apart, under the 0.04 threshold
+        ("How do I sort and dedupe a list?", "How do I dedupe a sorted list?"),
+        ("How do I dedupe a sorted list?", "How do I sort and dedupe a list?"),
+        ("How do I read and parse a JSON file in Python?", "How do I parse a JSON file in Python?"),
+    ],
+)
+def test_a_rewording_that_adds_or_drops_an_and_still_hits(redis_cache, asked, then):
+    real_store(Prompt(asked), "m", "", "the answer")
+
+    assert real_lookup(Prompt(then), "m") == "the answer"
+
+
+@pytest.mark.parametrize(
+    ("asked", "then"),
+    [
         # cache.evaluate's rewordings that hit at 0.04 with bge-small
         ("How do I reset my password?", "how can I reset my password"),
         ("How do I enable CORS in FastAPI?", "How can I turn on CORS for my FastAPI app?"),
