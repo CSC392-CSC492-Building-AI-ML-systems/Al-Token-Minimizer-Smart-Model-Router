@@ -324,13 +324,15 @@ def test_images_are_escaped_where_streamlit_reads_code_differently(app, monkeypa
     "```python\nif stack[-1]:\n    stack.pop()\n```\n\n```rust\nlet v = vec![1];\n```",
     "```ts\ntype Scores = { [name: string]: number };\nconst ok = ![200, 204].includes(status);\n```",
     "In JS, `{ [name]: value }` sets a computed key, and `![1, 2]` is false.",
-    # not a label: an escaped bracket, a bracket in it, or an image, and a ! isn't a marker
+    # not a label: an escaped bracket, two brackets or a lone [ or ] in it, or an image, and a ! isn't a marker
     "\\[1]: x\n\nUse `vec![1]`.",
     "[a[b]]: x\n\nUse `vec![1]`.",
+    "[a[b]: x\n\nUse `vec![1]`.",
+    "[a]b]: x\n\nUse `vec![1]`.",
     "![1]: x\n\nUse `vec![1]`.",
     "! [1]: x\n\nUse `vec![1]`.",
 ], ids=["javascript", "ipv6-address", "python-then-rust", "typescript", "inline-code", "escaped-bracket",
-        "bracket-in-the-label", "image", "after-a-bang"])
+        "bracket-in-the-label", "open-bracket-in-the-label", "close-bracket-in-the-label", "image", "after-a-bang"])
 def test_code_with_a_colon_after_a_bracket_is_shown_as_it_is(app, monkeypatch, code):
     answer = f"{code}\n\nDone. {LEAK}\n"
     get_answer(app, monkeypatch, answer)
