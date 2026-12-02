@@ -21,9 +21,10 @@ for omitting a literal from the retrieved passage.
 
 Requires a valid GEMINI_API_KEY and Redis Stack running for semantic-cache
 checks. Gemini calls use the free tier when available and consume API quota.
-A rate-limited (429) or 5xx call is tried again after RETRY_WAITS. If a case
-still fails, the cases before it are saved anyway, in a report marked
-``"complete": false``.
+A rate-limited (429) or 5xx call is tried again after RETRY_WAITS, and so is a
+direct reply Gemini didn't finish or that lists errors, which the proxy fails
+with a 502 not_completed. If a case still fails, the cases before it are saved
+anyway, in a report marked ``"complete": false``.
 
 """
 
@@ -53,11 +54,20 @@ class ProxyError(RuntimeError):
         self.status_code = status_code
 
 
+class UnfinishedReply(RuntimeError):
+    """A direct reply Gemini didn't finish, or that lists errors. Its text and usage
+    aren't a baseline: the proxy fails such a reply with a 502 not_completed."""
+
+
 def _retrying(call):
-    """call(), tried again after each of RETRY_WAITS while it fails with RETRY_HTTP."""
+    """call(), tried again after each of RETRY_WAITS while it fails with RETRY_HTTP
+    or UnfinishedReply."""
     for wait in RETRY_WAITS:
         try:
             return call()
+        except UnfinishedReply as exc:
+            print(f"{exc}, trying again in {wait}s")
+            time.sleep(wait)
         except Exception as exc:
             # the SDK's errors have status_code (interactions) or code (models)
             status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
@@ -68,19 +78,32 @@ def _retrying(call):
     return call()
 
 
-def _direct_answer(client, model, question, system, context, system_instruction=None):
+def _direct_answer(client, model, question, system, context, system_instruction=None, case_id=None):
+    """Gemini's answer, called directly, with its usage. `case_id` names the case in
+    the UnfinishedReply for a reply Gemini didn't finish."""
     from compressor.pipeline import Prompt
     from gemini_parse import reply_text
 
     prompt = Prompt(question, system, context)
-    interaction = _retrying(lambda: client.interactions.create(
-        model=model,
-        input=prompt.render(),
-        system_instruction=system if system_instruction is None else system_instruction,
-    ))
-    usage = interaction.get("usage") if isinstance(interaction, dict) else getattr(
-        interaction, "usage", None
-    )
+
+    def create():
+        interaction = client.interactions.create(
+            model=model,
+            input=prompt.render(),
+            system_instruction=system if system_instruction is None else system_instruction,
+        )
+        # The rule gemini_parse.fill_from_interaction applies to the proxy's calls. Only
+        # the status goes in the message: the text and the errors can echo the prompt
+        status, errors = _get(interaction, "status"), _get(interaction, "errors")
+        if status != "completed" or errors:
+            raise UnfinishedReply(
+                f"Gemini didn't finish the direct answer for case {case_id!r} "
+                f"(status {status!r}{', with errors' if errors else ''})"
+            )
+        return interaction
+
+    interaction = _retrying(create)
+    usage = _get(interaction, "usage")
     return {
         "text": reply_text(interaction),
         "usage": {
@@ -93,8 +116,14 @@ def _direct_answer(client, model, question, system, context, system_instruction=
     }
 
 
+def _get(obj, name):
+    """obj.name, or obj[name] for a dict, as gemini_parse._get: the SDK hands back a
+    plain dict for a reply that doesn't match its schema. None if it's missing."""
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
 def _usage_int(usage, name):
-    value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+    value = _get(usage, name)
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
@@ -295,6 +324,7 @@ def run_case(
         case["system"],
         context,
         system_instruction=direct_system_instruction,
+        case_id=case["id"],
     )
     baseline_exact_repeat = _direct_answer(
         direct_client,
@@ -303,6 +333,7 @@ def run_case(
         case["system"],
         context,
         system_instruction=direct_system_instruction,
+        case_id=case["id"],
     )
     paraphrase_baseline = _direct_answer(
         direct_client,
@@ -311,6 +342,7 @@ def run_case(
         case["system"],
         paraphrase_context,
         system_instruction=direct_system_instruction,
+        case_id=case["id"],
     )
 
     original_retrieve = main.retrieve

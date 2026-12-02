@@ -162,7 +162,7 @@ def test_context_modes_record_paraphrase_context_and_allow_semantic_miss(
         retrieved_questions.append(question)
         return [{"id": question, "text": "retrieval proof; answer proof"}]
 
-    def direct_answer(client, model, question, system, context, system_instruction=None):
+    def direct_answer(client, model, question, system, context, system_instruction=None, case_id=None):
         direct_contexts.append(
             (question, tuple(chunk.source for chunk in context), system_instruction)
         )
@@ -570,7 +570,7 @@ def test_a_rate_limited_direct_call_is_tried_again_after_a_wait(monkeypatch):
         calls.append(kwargs)
         if len(calls) < 3:
             raise RateLimited("slow down")
-        return SimpleNamespace(output_text="answer", usage=None)
+        return SimpleNamespace(status="completed", output_text="answer", usage=None)
 
     client = SimpleNamespace(interactions=SimpleNamespace(create=create))
 
@@ -748,3 +748,136 @@ def test_an_unfinished_proxy_answer_stops_the_case_before_the_cache_requests(pro
             SAMPLE_CASE, DIRECT_CLIENT, main.MODEL, "semantic", {"kb_version": "v1"}, client, main
         )
     assert len(calls) == 1 + len(benchmark_run.RETRY_WAITS)  # the first answer's tries, no cache requests
+
+
+PARTIAL_USAGE = {"total_input_tokens": 10, "total_output_tokens": 2, "total_thought_tokens": 0,
+                 "total_cached_tokens": 0, "total_tokens": 12}
+
+
+@pytest.mark.parametrize("partial", [
+    SimpleNamespace(id="v1", status="incomplete", output_text="retrieval pro", errors=None,
+                    usage=SimpleNamespace(**PARTIAL_USAGE)),
+    # the plain dict the SDK hands back for a reply that doesn't match its schema, e.g. one without a status
+    {"id": "v1", "status": "incomplete", "output_text": "retrieval pro", "usage": PARTIAL_USAGE},
+    {"id": "v1", "output_text": "retrieval pro", "usage": PARTIAL_USAGE},
+], ids=["incomplete", "incomplete-dict", "no-status-dict"])
+def test_an_unfinished_direct_answer_is_tried_again_and_isnt_the_baseline(proxy, monkeypatch, partial):
+    # as the proxy's is, which POST /ask fails with a 502 not_completed. It was kept as the case's
+    # baseline: its partial text scored by answer_checks and its usage counted
+    client, main = proxy
+    waits = []
+    monkeypatch.setattr(benchmark_run.time, "sleep", waits.append)
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: reply("retrieval proof"))
+    direct_replies = iter([partial] + [reply("retrieval proof")] * 3)
+    direct = SimpleNamespace(interactions=SimpleNamespace(create=lambda **kwargs: next(direct_replies)))
+
+    result = benchmark_run.run_case(SAMPLE_CASE, direct, main.MODEL, "semantic", {"kb_version": "v1"}, client, main)
+
+    assert result["baseline_output"] == "retrieval proof"
+    assert result["answer_checks"]["direct"] is True
+    assert result["net_comparison"]["baseline_usage"]["total_tokens"] == 3 * 15  # not the partial one's 12
+    assert waits == [benchmark_run.RETRY_WAITS[0]]
+    assert next(direct_replies, None) is None  # a try for each answer, and one more for the first
+
+
+def test_a_completed_direct_answer_given_as_a_dict_is_the_baseline(proxy, monkeypatch):
+    # the plain dict the SDK hands back for a reply that doesn't match its schema, e.g. one with a
+    # token count that isn't a number. A completed one is still the baseline, with its usage
+    client, main = proxy
+    monkeypatch.setattr(benchmark_run.time, "sleep", lambda seconds: pytest.fail("waited"))
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: reply("retrieval proof"))
+    answer = reply("retrieval proof")
+    direct_calls = []
+
+    def create(**kwargs):
+        direct_calls.append(kwargs)
+        return {**vars(answer), "usage": vars(answer.usage)}
+
+    direct = SimpleNamespace(interactions=SimpleNamespace(create=create))
+
+    result = benchmark_run.run_case(SAMPLE_CASE, direct, main.MODEL, "semantic", {"kb_version": "v1"}, client, main)
+
+    assert result["baseline_output"] == "retrieval proof"
+    assert result["net_comparison"]["baseline_usage"]["total_tokens"] == 3 * 15
+    assert len(direct_calls) == 3  # a try for each answer
+
+
+def test_a_direct_answer_that_never_finishes_stops_the_run_and_keeps_the_cases_before_it(tmp_path, monkeypatch):
+    # the real run(), _run_cases and run_case, with the proxy app but no Gemini, Redis or KB
+    import dotenv
+    import kb.retrieve
+
+    os.environ.setdefault("GEMINI_API_KEY", "fake-key-for-tests")  # main.py needs one at import
+    import main
+    from comparison_benchmark.setup import FREE_GEMINI_MODEL
+
+    direct_calls, proxy_calls, waits = [], [], []
+
+    def direct_create(**kwargs):
+        direct_calls.append(kwargs)
+        return reply("retrieval proof", "completed" if len(direct_calls) <= 3 else "incomplete")  # the first case's
+
+    def proxy_create(**kwargs):
+        proxy_calls.append(kwargs)
+        return reply("retrieval proof")
+
+    direct = SimpleNamespace(interactions=SimpleNamespace(create=direct_create))
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: None)  # not the developer's .env
+    monkeypatch.setattr(benchmark_run, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(benchmark_run, "CASES", [{**SAMPLE_CASE, "id": "first"}, {**SAMPLE_CASE, "id": "second"}])
+    monkeypatch.setattr(benchmark_run, "setup_gemini", lambda: (direct, FREE_GEMINI_MODEL))
+    monkeypatch.setattr(benchmark_run, "setup_kb", lambda: ({"strategy": "semantic", "kb_version": "v1"}, None))
+    monkeypatch.setattr(benchmark_run.time, "sleep", waits.append)
+    monkeypatch.setattr(main, "MODEL", FREE_GEMINI_MODEL)
+    monkeypatch.setattr(main, "SEMANTIC_CACHE_ENABLED", True)
+    monkeypatch.setattr(main.model_package.tokenizer, "count", lambda text: len(text.split()))
+    monkeypatch.setattr(main.client.interactions, "create", proxy_create)
+    monkeypatch.setattr(kb.retrieve, "retrieve",
+                        lambda question, k, strategy, index=None: [{"id": "page.md#0", "text": "retrieval proof"}])
+
+    with pytest.raises(RuntimeError, match=r"didn't finish the direct answer for case 'second' \(status 'incomplete'\)"):
+        benchmark_run.run()
+
+    [path] = tmp_path.glob("*/report.json")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["complete"] is False
+    assert [case["case_id"] for case in report["cases"]] == ["first"]  # paid for already
+    assert report["failed_case"] == "second"
+    assert report["error"] == (
+        "UnfinishedReply: Gemini didn't finish the direct answer for case 'second' (status 'incomplete')"
+    )
+    assert len(direct_calls) == 3 + 1 + len(benchmark_run.RETRY_WAITS)  # the first case's, then the second's tries
+    assert waits == list(benchmark_run.RETRY_WAITS)
+    assert len(proxy_calls) == 2  # the first case's answer and paraphrase (the tests have no semantic cache)
+
+
+@pytest.mark.parametrize("as_dict", [False, True], ids=["typed", "dict"])
+def test_a_direct_answer_that_lists_errors_isnt_finished(proxy, monkeypatch, as_dict):
+    # though its status is "completed", as the proxy has it (gemini_parse.fill_from_interaction).
+    # The message has neither the text nor the error, which can echo the prompt
+    client, main = proxy
+    direct_calls, proxy_calls = [], []
+    error = {"code": "FAKE", "message": "fake failure echoing: original question?"}
+
+    def create(**kwargs):
+        direct_calls.append(kwargs)
+        answer = reply("retrieval proof")
+        if as_dict:
+            return {**vars(answer), "usage": vars(answer.usage), "errors": [error]}
+        answer.errors = [SimpleNamespace(**error)]
+        return answer
+
+    def proxy_create(**kwargs):
+        proxy_calls.append(kwargs)
+        return reply("retrieval proof")
+
+    monkeypatch.setattr(main.client.interactions, "create", proxy_create)
+    direct = SimpleNamespace(interactions=SimpleNamespace(create=create))
+
+    with pytest.raises(RuntimeError) as raised:
+        benchmark_run.run_case(SAMPLE_CASE, direct, main.MODEL, "semantic", {"kb_version": "v1"}, client, main)
+    assert str(raised.value) == (
+        "Gemini didn't finish the direct answer for case 'sample' (status 'completed', with errors)"
+    )
+    assert len(direct_calls) == 1 + len(benchmark_run.RETRY_WAITS)  # the first answer's tries
+    assert proxy_calls == []
