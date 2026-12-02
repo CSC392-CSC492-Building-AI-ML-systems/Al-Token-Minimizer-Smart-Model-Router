@@ -56,8 +56,8 @@ configuration fields are mutually exclusive. Omitting both uses the server defau
 
 Returns text, request_id, cache_status, and over_limit (see SOFT OUTPUT LIMIT). On upstream errors, POST returns
 an HTTP error and detail containing status and request_id. A Gemini call that
-takes longer than GEMINI_TIMEOUT_SECONDS (default 120, at least 10: Gemini refuses
-a shorter deadline) fails with 504 and status
+takes longer than GEMINI_TIMEOUT_SECONDS (default 120; at least 10, as Gemini refuses
+a shorter deadline, and at most 86400, a day) fails with 504 and status
 timeout, instead of waiting forever on a dead connection. A Gemini call that
 fails isn't retried, so its error comes back at once and the client can try
 again. One request makes up to five calls in a row (up to four token counts,

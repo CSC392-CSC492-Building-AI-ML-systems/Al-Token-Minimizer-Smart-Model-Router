@@ -62,12 +62,21 @@ def test_ask_reads_the_servers_timeout_from_its_env_file(transport, monkeypatch,
     assert [timeout for _, timeout in transport] == [5 * 300 + 60, 5 * 200 + 60]
 
 
-@pytest.mark.parametrize("gemini_timeout", ["", "soon", "5", "nan", "inf"])
+@pytest.mark.parametrize("gemini_timeout", ["", "soon", "5", "nan", "86401", "2e9", "1e10", "inf"])
 def test_a_timeout_the_server_refuses_counts_as_its_default(transport, monkeypatch, gemini_timeout):
+    # Over a day the server doesn't start. 5 x 2e9 + 60 seconds is more than a
+    # socket can wait, so urlopen raised an OverflowError, and ask.py crashed
     monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", gemini_timeout)
     assert ask.cli(["Hello"]) == 0
     [(_, timeout)] = transport
     assert timeout == 5 * 120 + 60
+
+
+def test_ask_waits_for_the_longest_timeout_the_server_allows(transport, monkeypatch):
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", "86400")
+    assert ask.cli(["Hello"]) == 0
+    [(_, timeout)] = transport
+    assert timeout == 5 * 86400 + 60
 
 
 def test_defaults_honor_server_compression_and_bypass_cache(transport):

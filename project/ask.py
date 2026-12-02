@@ -17,6 +17,10 @@ from kb.chunk import CHUNKERS, DEFAULT_STRATEGY as DEFAULT_KB_STRATEGY
 
 BASE = "http://127.0.0.1:8000"
 ENV_FILE = Path(__file__).with_name(".env")  # where the server reads its settings
+# The GEMINI_TIMEOUT_SECONDS the server accepts: main.py's MIN_TIMEOUT_SECONDS and
+# MAX_TIMEOUT_SECONDS (ask.py doesn't import main, which sets up the whole server)
+MIN_TIMEOUT_SECONDS = 10
+MAX_TIMEOUT_SECONDS = 86_400
 
 
 def server_setting(name):
@@ -37,7 +41,7 @@ def ask_timeout():
         seconds = float(server_setting("GEMINI_TIMEOUT_SECONDS") or 120)
     except ValueError:
         seconds = 120
-    if not 10 <= seconds < math.inf:  # (NaN too)
+    if not MIN_TIMEOUT_SECONDS <= seconds <= MAX_TIMEOUT_SECONDS:  # (NaN too)
         seconds = 120
     return math.ceil(5 * seconds + 60)
 

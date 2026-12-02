@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from google import genai  # noqa: E402
 from google.genai import types  # noqa: E402
 
+import ask  # noqa: E402
 import db  # noqa: E402
 import main  # noqa: E402
 from response_cache import ResponseCache  # noqa: E402
@@ -269,18 +270,25 @@ def test_timeout_defaults_to_2_minutes(monkeypatch):
     assert main._timeout_seconds() == 120
 
 
-@pytest.mark.parametrize("value", ["0", "-5", "9", "nan", "inf"])
-def test_timeout_must_be_at_least_10_seconds(monkeypatch, value):
+@pytest.mark.parametrize("value", ["0", "-5", "9", "nan", "86400.5", "86401", "1e10", "inf"])
+def test_timeout_must_be_from_10_seconds_to_a_day(monkeypatch, value):
     # Gemini answers a shorter deadline with 400 "Minimum allowed deadline is 10s",
-    # and NaN or infinity can't be turned into the SDK's milliseconds
+    # and NaN or infinity can't be turned into the SDK's milliseconds. A socket
+    # can't wait as long as 1e10 seconds, so every call failed with a 500
     monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", value)
-    with pytest.raises(ValueError, match="at least 10"):
+    with pytest.raises(ValueError, match="must be from 10 to 86400 seconds"):
         main._timeout_seconds()
 
 
-def test_timeout_of_10_seconds_is_allowed(monkeypatch):
-    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", "10")
-    assert main._timeout_seconds() == 10
+@pytest.mark.parametrize("value", ["10", "86400"])
+def test_timeout_of_10_seconds_or_a_day_is_allowed(monkeypatch, value):
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", value)
+    assert main._timeout_seconds() == float(value)
+
+
+def test_ask_py_checks_the_timeout_as_the_server_does():
+    # ask.py has its own copy of the bounds, as it doesn't import main
+    assert (ask.MIN_TIMEOUT_SECONDS, ask.MAX_TIMEOUT_SECONDS) == (main.MIN_TIMEOUT_SECONDS, main.MAX_TIMEOUT_SECONDS)
 
 
 def _start_main_again(monkeypatch, **env):
@@ -301,6 +309,23 @@ def test_empty_model_stops_startup(monkeypatch, value):
     # one was a 500. A name of only spaces can't be a model either.
     with pytest.raises(ValueError, match="GEMINI_MODEL is empty"):
         _start_main_again(monkeypatch, GEMINI_MODEL=value)
+
+
+@pytest.mark.parametrize("value", ["86401", "1e10", "inf"])
+def test_timeout_over_a_day_stops_startup(monkeypatch, value):
+    # The server used to start with 1e10, and then every request failed with a
+    # 500 before anything was sent: the socket can't take a timeout that long
+    with pytest.raises(ValueError) as raised:
+        _start_main_again(monkeypatch, GEMINI_TIMEOUT_SECONDS=value)
+    assert str(raised.value) == (
+        "GEMINI_TIMEOUT_SECONDS must be from 10 to 86400 seconds (Gemini refuses a shorter deadline)"
+    )
+
+
+def test_timeout_of_a_day_starts(monkeypatch):
+    started = _start_main_again(monkeypatch, GEMINI_TIMEOUT_SECONDS="86400")
+    assert started.GEMINI_TIMEOUT_SECONDS == 86400
+    assert started.client._api_client._http_options.timeout == 86400 * 1000
 
 
 def test_model_comes_from_env(monkeypatch):

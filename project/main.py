@@ -76,6 +76,10 @@ if not api_key:
 # Once the SDK has counted tokens it sends the timeout to Gemini as well, and
 # Gemini answers a deadline under 10 seconds with a 400, so every reply would fail.
 MIN_TIMEOUT_SECONDS = 10
+# A day: far longer than a call should take, and far under the timeouts that can't
+# be used at all. A socket can't take one from about 9.2e9 seconds (every call
+# failed with an OverflowError), nor ask.py's 5 x the timeout + 60 from about 1.8e9.
+MAX_TIMEOUT_SECONDS = 86_400
 
 
 def _timeout_seconds():
@@ -83,9 +87,9 @@ def _timeout_seconds():
     it fails as a timeout (504). Without a limit a call on a dead connection, e.g.
     after the computer slept, would wait forever."""
     seconds = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", "120"))
-    if not MIN_TIMEOUT_SECONDS <= seconds < float("inf"):  # (turns away NaN too)
-        raise ValueError(f"GEMINI_TIMEOUT_SECONDS must be at least {MIN_TIMEOUT_SECONDS} seconds, "
-                         "Gemini refuses a shorter deadline")
+    if not MIN_TIMEOUT_SECONDS <= seconds <= MAX_TIMEOUT_SECONDS:  # (turns away NaN too)
+        raise ValueError(f"GEMINI_TIMEOUT_SECONDS must be from {MIN_TIMEOUT_SECONDS} to {MAX_TIMEOUT_SECONDS} "
+                         "seconds (Gemini refuses a shorter deadline)")
     return seconds
 
 
