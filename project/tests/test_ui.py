@@ -5,8 +5,10 @@ Run from the project folder:
     uv run --with pytest pytest tests/test_ui.py -v
 """
 
+import ast
 import ipaddress
 import json
+import re
 import socket
 import textwrap
 import time
@@ -112,6 +114,45 @@ def test_the_request_timeout_waits_for_the_servers_timeout(monkeypatch, gemini_t
     [timeout] = [n.value for n in at.number_input if n.label == "Request timeout (s)"]
     assert 5 * float(gemini_timeout) < timeout < float("inf")
     assert not at.exception
+
+
+def api_calls(source):
+    """The method and path of each request to the API in `source`, with {} for a value in the path."""
+    calls = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        name = ast.unparse(node.func)
+        if name in ("requests.get", "requests.post", "requests.put", "requests.patch", "requests.delete"):
+            method, url = name.removeprefix("requests.").upper(), node.args[0]
+        elif name == "kb_call":
+            method, url = node.args[0].value, node.args[1]
+        else:
+            continue
+        parts = url.values if isinstance(url, ast.JoinedStr) else [url]
+        path = "".join(part.value if isinstance(part, ast.Constant) else "{}" for part in parts)
+        calls.append((method, path.removeprefix("{}")))  # the {api_url} in front
+    return calls
+
+
+def api_routes(source):
+    """The method and path of each route in `source`, with {} for a parameter in the path."""
+    routes = []
+    for node in ast.walk(ast.parse(source)):
+        for decorator in getattr(node, "decorator_list", []):
+            name = ast.unparse(getattr(decorator, "func", decorator))
+            if name in ("app.get", "app.post", "app.put", "app.patch", "app.delete"):
+                path = re.sub(r"\{[^}]*\}", "{}", decorator.args[0].value)
+                routes.append((name.removeprefix("app.").upper(), path))
+    return routes
+
+
+def test_the_ui_only_calls_routes_the_api_has():
+    calls = api_calls(UI.read_text())
+    routes = api_routes((UI.parent / "main.py").read_text())
+
+    assert {("POST", "/ask"), ("DELETE", "/cache/key/{}"), ("DELETE", "/kb/pages/{}")} <= set(calls)
+    assert [call for call in calls if call not in routes] == []
 
 
 # Answers shaped like Gemini's, with an image in the text and Rust's vec![1] in the code

@@ -106,31 +106,6 @@ def send_request(body, prompt, compression, cache_mode):
         st.json(detail) if isinstance(detail, (dict, list)) else st.code(str(detail))
 
 
-def delete_from_cache(request_id):
-    """Ask the API to remove the cached answer that this request used or created."""
-    try:
-        resp = requests.delete(f"{api_url}/cache/{request_id}", timeout=timeout)
-    except requests.RequestException as exc:
-        st.error(f"Could not reach the API: {exc}")
-        return
-    if resp.status_code == 404:
-        st.error("The API doesn't know this request_id (was the database reset?).")
-    elif not resp.ok:
-        st.error(f"Could not delete (HTTP {resp.status_code}).")
-        st.code(resp.text)
-    else:
-        data = resp.json()
-        if data.get("exact_cache_deleted"):
-            st.success("Removed from the exact cache. Sending this prompt again will generate a fresh answer.")
-        else:
-            st.info("Nothing to remove from the exact cache (it already expired or was evicted).")
-        if data.get("semantic_cache_deleted") is None:
-            st.warning(
-                "The similar-prompt (semantic) cache was not checked. It may still return this answer "
-                "for a similar prompt. Use cache mode 'refresh' or 'off' to bypass it."
-            )
- 
- 
 def load_cache():
     """Fetch the cache listing into session state (used by the Cache tab)."""
     try:
