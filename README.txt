@@ -57,8 +57,10 @@ POST http://127.0.0.1:8000/ask with JSON:
      "compression": "full", "cache": "use"}
 
 Alternatively send "stages": ["code", "concise"] in place of "compression".
-The stage list runs in order; an explicit [] disables compression. The two
-configuration fields are mutually exclusive. Omitting both uses the server default.
+The stage list runs in order; an explicit [] disables compression. A stage can
+be named only once (the code stage's time limits are for one run), here and in
+ask.py's --stages. The two configuration fields are mutually exclusive.
+Omitting both uses the server default.
 
 Returns text, request_id, cache_status, and over_limit (see SOFT OUTPUT LIMIT). On upstream errors, POST returns
 an HTTP error and detail containing status and request_id. A Gemini call that
@@ -458,6 +460,7 @@ BENCHMARK WORKLOAD AND CACHE EVALUATION (CSC-22)
     uv run --frozen python -m benchmark run --limits none 512 1024 --repeats 1 --no-judge
 
 --stages and --pipelines select combinations; both accept stage labels and presets.
+A label names each stage once: code+code is refused, as it is by POST /ask.
 
 The deterministic workload has 22 cases covering JSON/HTML, Python bugs,
 long (150-230 line) Python and JavaScript files, JavaScript behavior,

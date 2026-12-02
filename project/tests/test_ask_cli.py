@@ -154,6 +154,15 @@ def test_invalid_or_unsupported_options_fail_before_network(transport, argv):
     assert transport == []
 
 
+@pytest.mark.parametrize("stages", [["code", "code"], ["code", "concise", "passthrough", "code"]])
+def test_a_stage_named_twice_fails_before_network(transport, capsys, stages):
+    with pytest.raises(SystemExit) as exc:
+        ask.cli(["--stages", *stages, "--", "hello"])
+    assert exc.value.code == 2
+    assert "['code'] named more than once" in capsys.readouterr().err
+    assert transport == []
+
+
 def test_empty_prompt_fails_before_network(transport, monkeypatch):
     monkeypatch.setattr(ask.sys, "stdin", io.StringIO("  \n"))
     with pytest.raises(SystemExit) as exc:

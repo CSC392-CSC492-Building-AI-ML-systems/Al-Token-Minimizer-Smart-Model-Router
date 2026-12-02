@@ -7,6 +7,7 @@ stored in telemetry, while the versioned fingerprint identifies cache behavior.
 """
 
 import json
+from collections import Counter
 from dataclasses import dataclass
 
 
@@ -85,7 +86,12 @@ def parse_label(text):
 
 
 def resolve_stages(selection=()):
-    """Resolve a preset, stage label, or ordered list/tuple into valid names."""
+    """Resolve a preset, stage label, or ordered list/tuple into valid names.
+
+    Each stage can be named once. A stage does its work in one run, and the
+    code stage's time limits are for one run, so naming it again would only
+    multiply them.
+    """
     if isinstance(selection, str):
         names = PIPELINES[selection] if selection in PIPELINES else parse_label(selection)
     elif isinstance(selection, (list, tuple)):
@@ -97,6 +103,8 @@ def resolve_stages(selection=()):
     if unknown := unknown_stages(names):
         kind = "unknown compression pipeline or stages" if isinstance(selection, str) else "unknown stages"
         raise ValueError(f"{kind} {unknown}, expected some of {sorted(STAGES)}")
+    if repeated := [name for name, count in Counter(names).items() if count > 1]:
+        raise ValueError(f"stages {repeated} named more than once, each stage can run only once")
     return tuple(names)
 
 

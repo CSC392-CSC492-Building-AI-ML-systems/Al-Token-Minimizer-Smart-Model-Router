@@ -826,6 +826,16 @@ def test_invalid_run_settings_fail_before_making_requests(tmp_path, overrides):
     assert not (tmp_path / "results").exists()
 
 
+@pytest.mark.parametrize("stages", [["code+code"], ["none", "code+concise+code"]])
+def test_a_stage_named_twice_fails_before_making_requests(monkeypatch, tmp_path, stages):
+    calls = []
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: calls.append(kwargs) or ok_reply("22.22"))
+    with pytest.raises(SystemExit, match=r"\['code'\] named more than once"):
+        run.cli(["run", "--stages", *stages, "--tests", "control_short", "--repeats", "1", "--no-judge"])
+    assert calls == []
+    assert not (tmp_path / "results").exists()
+
+
 def _rate_limited_once(calls):
     def create(**kwargs):
         calls.append(kwargs)

@@ -162,6 +162,27 @@ def test_resolve_stages_rejects_invalid_selection(selection):
         pipeline.resolve_stages(selection)
 
 
+@pytest.mark.parametrize("selection", [
+    ["code", "code"], ("concise", "concise"), "code+code", ["code", "concise", "code"],
+    "concise+passthrough+concise", ["code"] * 1000,
+])
+def test_a_stage_named_twice_is_refused_before_any_stage_runs(monkeypatch, selection):
+    ran = []
+    for name in ("code", "concise", "passthrough"):
+        monkeypatch.setitem(pipeline.STAGES, name, lambda prompt, name=name: ran.append(name) or prompt)
+
+    for call in (pipeline.resolve_stages, pipeline.fingerprint, lambda stages: pipeline.compress(Prompt("x"), stages)):
+        with pytest.raises(ValueError, match=r"stages \['(code|concise)'\] named more than once"):
+            call(selection)
+    assert ran == []
+
+
+def test_every_preset_names_each_stage_once():
+    for name, stages in pipeline.PIPELINES.items():
+        assert pipeline.resolve_stages(name) == stages
+        assert pipeline.label(pipeline.resolve_stages(pipeline.label(stages))) == pipeline.label(stages)
+
+
 def test_preset_validation_does_not_accept_arbitrary_stage_labels():
     with pytest.raises(ValueError, match="unknown compression pipeline"):
         pipeline.validate_pipeline("code+concise")

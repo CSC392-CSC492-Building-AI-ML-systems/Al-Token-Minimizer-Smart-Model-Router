@@ -107,6 +107,23 @@ def test_post_ask_rejects_unknown_stages(client):
     assert db.fetch_requests() == []
 
 
+@pytest.mark.parametrize(("body", "error"), [
+    ({"stages": ["code", "code"]}, "named more than once"),
+    ({"stages": ["code", "concise", "code"]}, "named more than once"),
+    ({"compression": "code+code"}, "unknown compression pipeline"),  # only presets are accepted here
+])
+def test_post_ask_rejects_a_stage_named_twice(monkeypatch, client, body, error):
+    sent = []
+    monkeypatch.setattr(main.client.interactions, "create", lambda **kwargs: sent.append(kwargs) or ok_reply())
+
+    response = client.post("/ask", json={"prompt": "```python\nx  =  1\n```", **body})
+
+    assert response.status_code == 422
+    assert error in response.text
+    assert sent == []
+    assert db.fetch_requests() == []
+
+
 def test_post_ask_failure_still_gives_request_id(monkeypatch, client):
     def fake_create(**kwargs):
         raise RateLimited("slow down")
