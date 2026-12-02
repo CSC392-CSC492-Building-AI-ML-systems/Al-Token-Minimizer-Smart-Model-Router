@@ -268,14 +268,17 @@ may ask the opposite: when two words trade places around another ("Is Python
 faster than Java?" and "Is Java faster than Python?" are 0.005 apart), or a
 word of one question is in the other with un, in, im, il, ir, non or dis in
 front ("Is FastAPI thread safe?" and "... thread unsafe?", 0.030). Words like
-is, do, what and it may trade places, as rewordings move them, and so may a
-phrase moved to the front: "In Python, how do I reverse a list?" still finds
-"How do I reverse a list in Python?". These checks turn away some rewordings
-too: one that keeps a number ("What's 17 + 25?" for "What is 17 + 25?", or a
-name like `utf8`), drops a bracket, a quote or an operator word ("zip()" and
-"zip", "the 'yield' keyword" and "the yield keyword"), says a negation another
-way ("can't find" and "fails to find"), names two things in the other order
-("Should I use Flask or FastAPI?" and "... FastAPI or Flask?"), or has into
+is, do, what, it, a and I may trade places, as rewordings move them, and so
+may a phrase moved to the front: "In Python, how do I reverse a list?" still
+finds "How do I reverse a list in Python?". Two words of one letter may not,
+as those are names ("Is a greater than b?" and "Is b greater than a?", 0.015).
+These checks turn away some rewordings too: one that keeps a number ("What's
+17 + 25?" for "What is 17 + 25?", or a name like `utf8`), drops a bracket, a
+quote or an operator word ("zip()" and "zip", "the 'yield' keyword" and "the
+yield keyword"), says a negation another way ("can't find" and "fails to
+find"), names two things in the other order ("Should I use Flask or FastAPI?"
+and "... FastAPI or Flask?"), trades I and a around another word ("Do I really
+need a database?" and "Is a database really something I need?"), or has into
 for to.
 A question over 64 tokens (about 45 words) without its code blocks skips the
 semantic cache: pasted text that long outweighs the question, so another
@@ -333,7 +336,11 @@ word and that word with a negative prefix (inbound and outbound, 0.028), a
 negation without its apostrophe or not in the list (isnt, cant, hardly: 0.017
 to 0.032), an amount that isn't a number, changed or with other words around
 it ("once" and "twice", 0.027, "at least a dozen" and "at most a dozen",
-0.004), and punctuation the checks skip ("{a: b}" and "{a, b}", 0.028). All of
+0.004), names swapped when one is also an article or the pronoun I (a in
+"Is a a subset of b?" and "Is b a subset of a?", 0.011, i in "Can I check if
+i is greater than j?" and "... if j is greater than i?", 0.025), a or i swapped
+with a longer name ("Is a bigger than max?" and "Is max bigger than a?",
+0.016), and punctuation the checks skip ("{a: b}" and "{a, b}", 0.028). All of
 these are as close as a rewording ("Is FastAPI faster than Flask?" and "...
 slower than Flask?" are 0.013 apart), and no threshold separates them. That's
 why a request opts in to the semantic cache with cache="use".

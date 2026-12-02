@@ -103,9 +103,10 @@ _NEGATIONS = re.compile(
     r"\b(?:not|no|never|none|nothing|nobody|nowhere|neither|nor|without|cannot|non)\b|n['’]t\b", re.IGNORECASE
 )
 _WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
-# Words that rewordings move ("Is it ...?" and "It is ..."), so they never count
-# as swapped: articles, forms of be, do and have, modals, wh-words, pronouns,
-# and this, that, these, those, there and here.
+# Words that rewordings move ("Is it ...?" and "It is ..."), so they don't count
+# as swapped (but a and i do with another word of one letter: see _free()):
+# articles, forms of be, do and have, modals, wh-words, pronouns, and this,
+# that, these, those, there and here.
 FREE_WORDS = frozenset(
     "a an the be am is are was were been being do does did done doing have has had having "
     "can could may might must shall should will would what which who whom whose when where why how "
@@ -292,6 +293,13 @@ def _words(text):
     return ["a" if word == "an" else word for word in words]  # "an int a float" swaps to "a float an int"
 
 
+def _free(first, second):
+    """Whether two words may trade places, as rewordings move them: when one is
+    in FREE_WORDS, but not when both are one letter long, as those are names
+    (a and b, i and j)."""
+    return (first in FREE_WORDS or second in FREE_WORDS) and not len(first) == len(second) == 1
+
+
 def _opposite(asked, question):
     """Whether `question` may ask the opposite of `asked`, which the model puts
     as close as a rewording: two words trade places around another ("Is Python
@@ -300,12 +308,14 @@ def _opposite(asked, question):
     a dict a mapping?" and "Is a mapping a dict?" 0.006, a and an alike), or a
     word only one has is a word only the other has with un, in, im, il, ir,
     non or dis in front ("Is FastAPI thread safe?" and "... thread unsafe?"
-    0.030, "possible" and "impossible" 0.016). Only words each has once, other
-    than FREE_WORDS, can trade places: around a word each has once that stays
-    between them, or with the same words between them. A phrase moved to the
-    front has no word that stays between it and the words it passes, so "In
-    Python, how do I reverse a list?" still finds "How do I reverse a list in
-    Python?"."""
+    0.030, "possible" and "impossible" 0.016). Only words each has once can
+    trade places, and of FREE_WORDS only a and i, with another word of one
+    letter, as those are names ("Is a greater than b?" and "Is b greater than
+    a?" 0.015, "Should i be less than j in this loop?" and "... j be less than
+    i ...?" 0.026): around a word each has once that stays between them, or
+    with the same words between them. A phrase moved to the front has no word
+    that stays between it and the words it passes, so "In Python, how do I
+    reverse a list?" still finds "How do I reverse a list in Python?"."""
     words_a, words_b = _words(asked), _words(question)
     count_a, count_b = Counter(words_a), Counter(words_b)
     once = [word for word in words_a if count_a[word] == count_b[word] == 1]  # in the order of `asked`
@@ -313,15 +323,19 @@ def _opposite(asked, question):
     for i, first in enumerate(once):
         for j in range(i + 1, len(once)):
             second = once[j]
-            if first in FREE_WORDS or second in FREE_WORDS or place[first] < place[second]:
+            if _free(first, second) or place[first] < place[second]:
                 continue
             if any(place[second] < place[word] < place[first] for word in once[i + 1 : j]):
                 return True
     # Around words they have more than once (the a of "a dict a mapping"), which the
     # loop above can't place, two words trade places when the words between are the same
-    movable = [i for i, word in enumerate(words_a) if word in place and word not in FREE_WORDS]
+    movable = [i for i, word in enumerate(words_a) if word in place]
     for i, j in combinations(movable, 2):
-        if j > i + 1 and words_b[place[words_a[j]] + 1 : place[words_a[i]]] == words_a[i + 1 : j]:
+        if (
+            j > i + 1
+            and not _free(words_a[i], words_a[j])
+            and words_b[place[words_a[j]] + 1 : place[words_a[i]]] == words_a[i + 1 : j]
+        ):
             return True
     only_a, only_b = set(words_a) - set(words_b), set(words_b) - set(words_a)
     return any(prefix + word in only_b for word in only_a for prefix in NEGATIVE_PREFIXES) or any(

@@ -436,7 +436,7 @@ def test_a_question_with_another_number_of_negations_is_a_miss(redis_cache, aske
 @pytest.mark.parametrize(
     ("asked", "then"),
     [
-        # bge-small puts these 0.002 to 0.012 apart, closer than most rewordings
+        # bge-small puts these 0.002 to 0.036 apart, closer than most rewordings
         ("How do I convert a dict to a JSON string?", "How do I convert a JSON string to a dict?"),
         ("Is Python faster than Java?", "Is Java faster than Python?"),
         ("Is Python faster than Java?", "is java faster than python?"),
@@ -447,6 +447,13 @@ def test_a_question_with_another_number_of_negations_is_a_miss(redis_cache, aske
         ("Is a list a sequence in Python?", "Is a sequence a list in Python?"),
         ("Is an int a float in Python?", "Is a float an int in Python?"),
         ("Is a str an iterable in Python?", "Is an iterable a str in Python?"),
+        # one-letter names, also a and i, which are free words otherwise
+        ("Is a greater than b?", "Is b greater than a?"),
+        ("Should i be less than j in this loop?", "Should j be less than i in this loop?"),
+        ("Is i bigger than n here?", "Is n bigger than i here?"),
+        ("Is a greater than i?", "Is i greater than a?"),
+        ("Does a divide b evenly?", "Does b evenly divide a?"),
+        ("Is a less than b and less than c?", "Is b less than a and less than c?"),
     ],
 )
 def test_a_question_with_two_words_swapped_is_a_miss(redis_cache, asked, then):
@@ -499,11 +506,15 @@ def test_a_word_against_the_same_word_with_a_negative_prefix_is_a_miss(redis_cac
         ("In Python, how do I reverse a list?", "How do I reverse a list in Python?"),
         ("With pip, how do I install FastAPI?", "How do I install FastAPI with pip?"),
         ("In a Python script, how do I reverse a list?", "How do I reverse a list in a Python script?"),
+        # nor are I and a in the other order with no word that stays between them
+        ("Should I use a dict?", "Is a dict what I should use?"),
         # nor is a question moved to the other side of its code block
         (
             "Briefly explain this function.\n```python\ndef area(r): return r\n```",
             "```python\ndef area(r): return r\n```\nExplain this function briefly.",
         ),
+        # a free word may trade places with another, also around the same words
+        ("What is FastAPI?", "FastAPI is what?"),
     ],
 )
 def test_rewordings_still_hit(redis_cache, asked, then):
