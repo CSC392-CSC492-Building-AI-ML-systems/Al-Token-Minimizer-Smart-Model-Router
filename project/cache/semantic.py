@@ -562,7 +562,7 @@ def _cli_check(args):
     threshold = _distance_threshold()
     print(
         f"Closest entries to {question!r} (a hit needs distance <= {threshold}, the same scope, "
-        "no words swapped, negative prefix or and swapped for or, and code in the same letter case):\n"
+        "no two words swapped, no word with a negative prefix, no and for or, and code in the same letter case):\n"
     )
     print(f"{'distance':>8}  {'':<6}  {'scope':<8}  {'prompt':<50}  response")
     for hit in hits:
