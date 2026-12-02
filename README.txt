@@ -169,7 +169,10 @@ many), keeps its blank lines and line breaks, and is split between lines only
 when it's longer than a chunk, each piece keeping its fences. A ``` block
 that's never closed runs to the end of the page; a ~~~ line that's never closed
 is text. So in a text page, what's between two lines of ~ (separators or
-heading underlines) is read as code, as Markdown reads it.
+heading underlines) is read as code, as Markdown reads it. Headings (lines of
+their own starting with #) go in front of the text after them, as many as fit
+in a quarter of a chunk (a longer one is text), so a page of only headings,
+like a contents page, is split between headings.
 
 The first KB request after the server starts loads the embedding model, a few
 seconds. Other commands, from the project folder:

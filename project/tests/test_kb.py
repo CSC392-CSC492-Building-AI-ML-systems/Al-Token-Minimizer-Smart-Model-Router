@@ -1,5 +1,7 @@
 """Knowledge-base checks that need neither the embedding model nor the server's index."""
 
+import hashlib
+import json
 import runpy
 import sys
 import time
@@ -205,6 +207,88 @@ def test_no_chunk_is_over_max_tokens_whatever_the_fence_lines_mean(strategy, pag
     # weren't split: whole sections were one chunk of 525 or 1225 words. Then every piece of a split
     # block repeated its whole opening line, even a long line of text: chunks of 232 or 255 words
     assert max(count_tokens(chunk) for chunk in CHUNKERS[strategy](max_tokens=200).split(page)) <= 200
+
+
+OUTLINE = "\n\n".join(f"## Section {n}: deploying service {n} to the cluster" for n in range(300))
+LONG_HEADING = "# " + " ".join(f"word{i}" for i in range(1000))
+HEADINGS = "#\n\n" * 66_666  # a page of headings of kb.manage.MAX_PAGE_CHARS
+HEADINGS_THEN_CODE = ("\n\n".join(f"## Step {n}" for n in range(150)) + "\n\n```python\n"
+                      + "".join(f"value_{i} = compute(item_{i})\n" for i in range(400)) + "```")
+
+
+@pytest.mark.parametrize("page, sizes", [
+    (OUTLINE, [45] * 60),  # 5 headings a piece
+    (LONG_HEADING, [200] * 5 + [1]),  # text
+    (HEADINGS_THEN_CODE, [48] * 9 + [18 + 200] + [200] * 5 + [14]),  # the last 6 headings go with the code
+], ids=["outline", "long heading line", "headings then code"])
+def test_a_run_of_headings_is_at_most_a_quarter_of_max_tokens(page, sizes):
+    # a run of headings was one piece however long, put in front of the block after it, and a line that
+    # starts with # was a heading however long
+    assert [count_tokens(piece) for piece in units(page, max_tokens=200)] == sizes
+
+
+@pytest.mark.parametrize("max_tokens, words, sizes", [
+    (200, 50, [50 + 200]),  # a heading, in front of the paragraph
+    (200, 51, [51, 200]),  # text
+    (200, 199, [199, 200]),
+    (100, 25, [25 + 100]),
+    (100, 26, [26, 100]),
+], ids=["a quarter", "longer", "nearly a chunk", "a quarter at 100", "longer at 100"])
+def test_a_line_starting_with_a_hash_is_a_heading_up_to_a_quarter_of_max_tokens(max_tokens, words, sizes):
+    # a longer line starting with # was a heading too, put in front of the paragraph after it: one of 199
+    # words made a 399-word piece. With headings of up to a quarter, a piece is at most 250 words at 200
+    line = "# " + " ".join(f"title{i}" for i in range(words - 1))
+    paragraph = " ".join(f"text{i}" for i in range(max_tokens))
+    assert [count_tokens(piece) for piece in units(f"{line}\n\n{paragraph}", max_tokens=max_tokens)] == sizes
+
+
+def test_a_page_of_headings_takes_no_longer_than_its_length():
+    # it was one piece of 66,666 words, and each heading copied the run before it
+    start = time.perf_counter()
+    pieces = units(HEADINGS, max_tokens=200)
+    assert time.perf_counter() - start < 0.5
+    assert [count_tokens(piece) for piece in pieces] == [50] * 1333 + [16]
+
+
+def kept_words(chunks, overlap):
+    """The chunks' words, without the fences each piece of a long code block repeats, or the paragraphs a
+    chunk starts with that end the chunk before it, up to overlap words of them (the sliding chunker's)."""
+    words, before = [], ""
+    for chunk in chunks:
+        paragraphs, repeated = chunk.split("\n\n"), 0
+        for n in range(1, len(paragraphs)):
+            start = "\n\n".join(paragraphs[:n])
+            if count_tokens(start) > overlap:
+                break
+            if f"\n\n{before}".endswith(f"\n\n{start}"):
+                repeated = n
+        words += [word for word in "\n\n".join(paragraphs[repeated:]).split() if not word.startswith("```")]
+        before = chunk
+    return words
+
+
+@pytest.mark.parametrize("page", [OUTLINE, LONG_HEADING, HEADINGS, HEADINGS_THEN_CODE],
+                         ids=["outline", "long heading line", "page of headings", "headings then code"])
+@pytest.mark.parametrize("strategy", list(CHUNKERS))
+def test_headings_add_at_most_a_quarter_of_max_tokens_to_a_chunk(strategy, page, fake_model):
+    # /kb/search returned chunks of 2700, 1001, 66,666 and 650 words, and /ask put them in the prompt whole
+    chunks = CHUNKERS[strategy](max_tokens=200).split(page)
+    assert max(count_tokens(chunk) for chunk in chunks) <= 200 + 50
+    expected = [word for word in page.split() if not word.startswith("```")]
+    assert kept_words(chunks, overlap=50 if strategy == "sliding" else 0) == expected
+
+
+def test_the_shipped_pages_chunk_as_when_kb_evaluate_measured_them():
+    # the README's kb.evaluate numbers are for these chunks, at the default max_tokens of 200, and an index
+    # built before a change to chunk.py keeps its chunks, as kb_version only changes with the pages. The
+    # semantic chunker groups the same units, so its chunks only move when they do. A change that moves them
+    # needs kb.evaluate run again for the README, and a new digest here
+    pages = load.load_corpus([load.CORPUS_DIR, load.CORPUS_DIR.parent / "zorbit" / "corpus"])
+    chunked = [[units(page.text, 200), CHUNKERS["token"]().split(page.text), CHUNKERS["sliding"]().split(page.text)]
+               for page in pages]
+    assert len(pages) == 18
+    digest = hashlib.sha256(json.dumps(chunked).encode()).hexdigest()
+    assert digest == "8736cb6ac209a003d2fe235004714bdf5c2e3ef89fc5dcf1b690af4a4c7d7633"
 
 
 @pytest.fixture

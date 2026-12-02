@@ -147,29 +147,39 @@ def units(text: str, max_tokens: int) -> list[str]:
 
     Paragraphs longer than max_tokens are split on words, and code blocks longer than
     max_tokens between lines, each piece keeping the block's fences (see _code_pieces).
-    So every piece is at most max_tokens, whatever the page's lines of ~ or ``` mean,
-    except that headings get attached to the block after them. (A code piece's fences
+    Headings (lines of their own that start with #) go in front of the block after
+    them, as many as fit in a quarter of max_tokens (at least a word): the ones before
+    a heading that doesn't fit are a piece of their own. A line starting with # that's
+    longer than that is text. So every piece is at most max_tokens, plus that quarter
+    in headings, whatever the page's lines of ~ or ``` mean. (A code piece's fences
     take up to 3 words, and it takes a word of code even if a max_tokens of 3 or less
     leaves no room for one.)
     """
-    result, heading = [], None
+    # real headings are much shorter: the shipped pages' longest run of them is 16 words
+    most = max(1, max_tokens // 4)
+    result, headings, heading_tokens = [], [], 0
     for block, is_code in blocks(text):
-        if not is_code and block.startswith("#") and "\n" not in block:
-            heading = block if heading is None else _join([heading, block])
+        tokens = count_tokens(block)
+        if not is_code and block.startswith("#") and "\n" not in block and tokens <= most:
+            if heading_tokens + tokens > most:
+                result.append(_join(headings))
+                headings, heading_tokens = [], 0
+            headings.append(block)
+            heading_tokens += tokens
             continue
-        if count_tokens(block) <= max_tokens:
+        if tokens <= max_tokens:
             pieces = [block]
         elif is_code:
             pieces = _code_pieces(block, max_tokens)
         else:
             words = block.split()
             pieces = [" ".join(words[i : i + max_tokens]) for i in range(0, len(words), max_tokens)]
-        if heading is not None:
-            pieces[0] = _join([heading, pieces[0]])
-            heading = None
+        if headings:
+            pieces[0] = _join(headings + [pieces[0]])
+            headings, heading_tokens = [], 0
         result += pieces
-    if heading is not None:  # heading at the very end of the page
-        result.append(heading)
+    if headings:  # headings at the very end of the page
+        result.append(_join(headings))
     return result
 
 
