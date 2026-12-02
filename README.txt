@@ -121,13 +121,23 @@ Code compression recognizes python/py/javascript/js fences using backticks or
 tildes. It preserves prose, comments, docstrings, strings, regexes, and template
 literals. Python uses ast/tokenize; JavaScript uses Tree-sitter. A rewrite must
 be shorter and preserve the parsed structure and literal tokens. Unknown
-languages, invalid/incomplete code, blocks over 256 KB, and JavaScript that
-Tree-sitter can't parse in time pass through unchanged. The user text gets
+languages, invalid/incomplete code, blocks over 256 KB, Python blocks over
+80 KB or with code that would take long to parse or compile (over 3,000
+functions, classes, lambdas and comprehensions, any nested over 20 deep or
+seeing over 1,000 names from the scopes around it, a call, class or class
+pattern with over 1,000 keywords, over 2,000 operations on two numbers, before
+Python 3.12 an f-string with over 1,000 braces, or finally blocks or match
+patterns it would write the code of many times over), and
+code that can't be compacted in time pass through unchanged. The user text gets
 0.5 s of JavaScript parsing in all, and so does each knowledge-base chunk: some
 invalid code would take Tree-sitter minutes, and other requests wait while it
 parses. That is CPU time of the thread doing the request, which other requests
 running meanwhile don't use up, and a parse that runs out of time ends the
-parsing of that text's JavaScript.
+parsing of that text's JavaScript. Python gets another 0.5 s, counted the same
+way, and the Python blocks after it is used up pass through. Compiling Python
+holds up other requests too and can't be stopped part way, so a block started
+in time runs to the end: within the Python limits the slowest code found takes
+about 0.35 s, and past them some takes seconds and gigabytes of memory.
 Python is checked by compiling it (nothing is run), JavaScript only by
 Tree-sitter's grammar: errors that only an engine reports, such as await outside
 an async function, are not detected, and such code is compacted.

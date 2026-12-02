@@ -25,8 +25,49 @@ _MAX_CODE_BYTES = 256_000
 # Tree-sitter holds the GIL while it parses, so no other request runs, and on
 # some invalid code under the size cap its error recovery takes minutes. All
 # the JavaScript of one text gets this many seconds of parsing, in CPU time
-# (see _ParseTime); valid code at the size cap takes under 0.1 s.
+# (see _CPUTime); valid code at the size cap takes under 0.1 s.
 _JS_PARSE_SECONDS = 0.5
+# All the Python of one text gets this many seconds of compacting, apart from
+# the JavaScript's and counted the same way. compile() holds the GIL too and
+# can't be stopped part way, so a block that starts in time runs to the end,
+# and the limits below keep that short: at them the slowest code found takes
+# about 0.35 s, and real code at the size cap (about 2,000 lines) under 0.2 s.
+# Under the cap, compile() still takes time growing with the square of the
+# number of constants with the same hash, such as ints that differ by
+# multiples of 2**61 - 1, but written out those take 18 characters or more:
+# the 3,700 that fit took 0.23 s. Code that takes ast.parse or compile()
+# longer is described in _parses_quickly and _compiles_quickly.
+_PYTHON_SECONDS = 0.5
+_MAX_PYTHON_BYTES = 80_000
+_MAX_PYTHON_SCOPES = 3_000
+_MAX_PYTHON_DEPTH = 20
+_MAX_PYTHON_NAMES = 1_000
+_MAX_PYTHON_KEYWORDS = 1_000
+_MAX_PYTHON_FOLDS = 2_000
+_MAX_PYTHON_FIELDS = 1_000
+_MAX_PYTHON_EXTRA_NODES = 100_000
+_PYTHON_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+# Python 3.12 and later have type parameters, which the scopes in their class,
+# function or type alias can use, like names declared global or nonlocal,
+# whatever scope they are in. The bound of each type parameter, and the value
+# of each type alias, is evaluated in a scope of its own.
+_PYTHON_TYPE_PARAMETERS = tuple(
+    getattr(ast, name) for name in ("TypeVar", "ParamSpec", "TypeVarTuple") if hasattr(ast, name)
+)
+_PYTHON_TYPE_ALIASES = (ast.TypeAlias,) if hasattr(ast, "TypeAlias") else ()
+_PYTHON_SCOPES = (
+    (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    + _PYTHON_COMPREHENSIONS + _PYTHON_TYPE_PARAMETERS + _PYTHON_TYPE_ALIASES
+)
+_PYTHON_DECLARATIONS = (ast.Global, ast.Nonlocal) + _PYTHON_TYPE_PARAMETERS
+# The nodes _compiles_quickly looks into: scopes, nodes that bind or declare
+# names, and those with keywords or numbers it counts
+_PYTHON_CHECKED = {
+    ast.Name, ast.arg, ast.alias, ast.ExceptHandler, ast.MatchAs, ast.MatchStar, ast.MatchMapping, ast.NamedExpr,
+    ast.Call, ast.MatchClass, ast.BinOp, *_PYTHON_SCOPES, *_PYTHON_DECLARATIONS,
+}
+_PYTHON_EXITS = (ast.Return, ast.Break, ast.Continue)
+_PYTHON_BLOCKS = (ast.stmt, ast.excepthandler, ast.match_case)
 _OPEN_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)$")
 _LINES = re.compile(r"[^\r\n]*(?:\r\n|\r|\n|$)")
 _PYTHON_DIRECTIVE = re.compile(
@@ -41,6 +82,7 @@ _PYTHON_LAYOUT = {
 # those of a t-string. Earlier versions return one STRING token for each.
 _STRING_STARTS = {getattr(token, name) for name in ("FSTRING_START", "TSTRING_START") if hasattr(token, name)}
 _STRING_ENDS = {getattr(token, name) for name in ("FSTRING_END", "TSTRING_END") if hasattr(token, name)}
+_F_STRING = re.compile(r"[rR]?[fF]")
 # Treat these entire nodes as opaque, including whitespace within literals.
 _JS_OPAQUE = {"string", "template_string", "regex", "comment", "hash_bang_line", "jsx_text"}
 _JS_DELIMITERS = {b"(", b")", b"[", b"]", b"{", b"}", b",", b";", b":"}
@@ -173,13 +215,187 @@ warnings.filterwarnings(
 )
 
 
+def _pattern_nodes(pattern):
+    """Return the number of nodes compile() writes code for in a match pattern, at most.
+
+    For each name the pattern binds, compile() writes code moving the value
+    under those the pattern has still to match, and for each alternative of
+    an or-pattern after the first, code putting the bound names in the
+    first's order: up to the cube of their number.
+    """
+    nodes = names = alternatives = 0
+    for node in ast.walk(pattern):
+        nodes += 1
+        names += getattr(node, "name", None) is not None or getattr(node, "rest", None) is not None
+        if isinstance(node, ast.MatchOr):
+            alternatives += len(node.patterns) - 1
+    return nodes + names * nodes + alternatives * names ** 3 // 2
+
+
+def _written_nodes(node):
+    """Return the number of nodes compile() writes code for in node, at most, and its exits.
+
+    compile() writes the code of a finally block for the normal path, for the
+    exception path, and again for each return, break and continue it writes
+    in the try block (all count here, even a break out of a loop in it), so
+    each try statement in a finally block doubles the code of what it holds.
+    """
+    nodes, exits = 1, int(isinstance(node, _PYTHON_EXITS))
+    final = {id(statement) for statement in getattr(node, "finalbody", ())}
+    final_nodes = final_exits = 0
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, _PYTHON_BLOCKS):
+            child_nodes, child_exits = _written_nodes(child)
+        elif isinstance(child, ast.pattern):
+            child_nodes, child_exits = _pattern_nodes(child), 0
+        else:  # an expression, which holds no statements
+            child_nodes, child_exits = sum(1 for _ in ast.walk(child)), 0
+        if id(child) in final:
+            final_nodes, final_exits = final_nodes + child_nodes, final_exits + child_exits
+        else:
+            nodes, exits = nodes + child_nodes, exits + child_exits
+    copies = 2 + exits
+    nodes, exits = nodes + copies * final_nodes, exits + copies * final_exits
+    # No exit leaves a function or class
+    return nodes, 0 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else exits
+
+
+class _Scope:
+    """A scope of a tree, and the names it passes to the scopes in it."""
+
+    def __init__(self, node, outer=None):
+        self.outer = outer
+        self.depth = outer.depth + 1 if outer else 0
+        # Lambdas, comprehensions and the scopes of type parameters and type
+        # aliases are functions too. The names a class or the module binds
+        # aren't passed on: methods don't see a class's, and the module's are
+        # globals.
+        self.function = isinstance(node, _PYTHON_SCOPES) and not isinstance(node, ast.ClassDef)
+        self.comprehension = isinstance(node, _PYTHON_COMPREHENSIONS)
+        self.names = set()
+        self.visible = 0
+
+
+def _bound_names(node):
+    """Return the names node binds, or declares global or nonlocal, in its scope."""
+    if isinstance(node, ast.Name):
+        return () if isinstance(node.ctx, ast.Load) else (node.id,)
+    if isinstance(node, ast.arg):
+        return (node.arg,)
+    if isinstance(node, ast.alias):  # import a.b binds a
+        return (node.asname or node.name.partition(".")[0],)
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return node.names
+    if isinstance(node, _PYTHON_TYPE_ALIASES):  # type A = ... binds A
+        return (node.name.id,)
+    # The name of a function, class, exception, match capture or type parameter
+    return [name for name in (getattr(node, "name", None), getattr(node, "rest", None)) if isinstance(name, str)]
+
+
+def _is_number(node):
+    while isinstance(node, ast.UnaryOp):
+        node = node.operand
+    return isinstance(node, ast.Constant) and isinstance(node.value, (int, float, complex))
+
+
+def _compiles_quickly(tree):
+    """Whether compile() takes little time and memory for tree, judging by the tree alone.
+
+    Before Python 3.12, compile() takes time growing with the square of the
+    number of identical scopes (functions, classes, lambdas and comprehensions)
+    on different lines: 80 KB of lambda:0 lines took 0.9 s. A name that a scope
+    uses from further out is passed through each scope between, and 47 KB of
+    1,000 nested lambdas using 3,000 names took 10 s. And compile() writes
+    code for some nodes many times over (see _written_nodes and _pattern_nodes):
+    2 KB of try statements nested 17 deep in finally blocks took it 0.3 s and
+    400 MB of memory, and a 3 KB match pattern binding 300 names in two orders
+    350 MB. In 17,500 files of the standard library and installed packages,
+    code has up to about 1,100 scopes, nested up to 6 deep, and makes compile()
+    write code for up to about 1,200 nodes more than it has.
+
+    Code with thousands of some nodes takes compile() long too. Each scope
+    gets a copy of the names it can use from the scopes around it, those the
+    functions around it bind and those declared global or nonlocal, and a
+    function puts a cell in front of its code for each of its names used
+    further in, moving that code each time. A function binding 14,100 names
+    with 3,000 lambdas in it took 0.66 s, and one binding 6,860 names that a
+    function 19 scopes in uses, and making 31 KB of calls, 0.58 s. compile()
+    compares each keyword of a call, class or class pattern with all the
+    others, and a call with 13,900 keyword arguments took 0.95 s. It compares
+    constants with the same hash with each other too, and 4,800 complex
+    numbers with the same hash, such as 2000006-2j and 3000009-3j, each
+    computed from two numbers, took 0.57 s. So no scope may see over 1,000
+    names, no node have over 1,000 keywords, and the code compute at most
+    2,000 operations on two numbers. In those files scopes see up to 183
+    names, nodes have up to 88 keywords, and code computes up to 1,029 such
+    operations.
+    """
+    nodes = folds = 0
+    module, scopes = _Scope(tree), []
+    pending = [(tree, module)]
+    while pending:
+        node, scope = pending.pop()
+        nodes += 1
+        # Most nodes are of none of these types, which a set tells quickest
+        if type(node) in _PYTHON_CHECKED:
+            if isinstance(node, (ast.Call, ast.ClassDef, ast.MatchClass)):
+                keywords = node.kwd_attrs if isinstance(node, ast.MatchClass) else node.keywords
+                if len(keywords) > _MAX_PYTHON_KEYWORDS:
+                    return False
+            elif isinstance(node, ast.BinOp) and _is_number(node.left) and _is_number(node.right):
+                folds += 1
+            if scope.function or isinstance(node, _PYTHON_DECLARATIONS):
+                scope.names.update(_bound_names(node))
+            if isinstance(node, ast.NamedExpr):
+                # In a comprehension the target is bound in the first scope
+                # around it that isn't one, and in a default of a function in
+                # the scope around the function, so it counts in those too
+                outer = scope.outer
+                while outer is not None:
+                    outer.names.add(node.target.id)
+                    outer = outer.outer if outer.comprehension else None
+            if isinstance(node, _PYTHON_SCOPES):
+                scope = _Scope(node, scope)
+                scopes.append(scope)
+                if scope.depth > _MAX_PYTHON_DEPTH or len(scopes) > _MAX_PYTHON_SCOPES:
+                    return False
+        for child in ast.iter_child_nodes(node):
+            pending.append((child, scope))
+    if folds > _MAX_PYTHON_FOLDS:
+        return False
+    for scope in scopes:  # each after the scope it is in
+        scope.visible = scope.outer.visible + len(scope.outer.names)
+        if scope.visible > _MAX_PYTHON_NAMES:
+            return False
+    return _written_nodes(tree)[0] - nodes <= _MAX_PYTHON_EXTRA_NODES
+
+
+def _parses_quickly(tokens):
+    """Whether ast.parse takes little time for the code of tokens.
+
+    Before Python 3.12, ast.parse takes time growing with the number of
+    replacement fields of an f-string times its length: an 80 KB f-string of
+    26,600 {a} fields took 0.36 s, each time it was parsed. So no f-string
+    may have over 1,000 braces, escaped ones included. In the files described
+    in _compiles_quickly, f-strings have up to 86.
+    """
+    return not any(
+        item.type == token.STRING and _F_STRING.match(item.string) and item.string.count("{") > _MAX_PYTHON_FIELDS
+        for item in tokens
+    )
+
+
 def _compress_python(source):
     try:
+        original_tokens = _python_tokens(source)
+        if not _parses_quickly(original_tokens):
+            return source
         original = ast.parse(source, _PYTHON_FILENAME, type_comments=True)
+        if not _compiles_quickly(original):
+            return source
         # ast.parse alone also accepts incomplete executable contexts such as
         # a top-level return. Compiling checks them without executing anything.
         compile(original, _PYTHON_FILENAME, "exec")
-        original_tokens = _python_tokens(source)
         if any(
             (item.type == tokenize.COMMENT and _PYTHON_DIRECTIVE.search(item.string))
             or (item.type == token.NAME and item.string in _SOURCE_REFLECTION)
@@ -250,16 +466,29 @@ warnings.filterwarnings(
 )
 
 
-class _ParseTime:
-    """The time Tree-sitter may still spend parsing the JavaScript of a text.
+class _CPUTime:
+    """The time the compacting of a text's code in one language may still take.
 
-    A parse is charged the CPU time of the thread that ran it. Wall-clock time
+    Work is charged the CPU time of the thread that did it. Wall-clock time
     would also charge it for other requests that ran between the readings, as
-    a thread can lose the GIL before and after the parse.
+    a thread can lose the GIL between any two steps of Python code, and before
+    and after a parse.
     """
 
     def __init__(self, seconds):
         self.left = seconds
+
+    def charge(self, work, *args):
+        """Return work(*args), taking the CPU time that took from the time left."""
+        start = time.thread_time()
+        try:
+            return work(*args)
+        finally:
+            self.left -= time.thread_time() - start
+
+
+class _ParseTime(_CPUTime):
+    """The time Tree-sitter may still spend parsing the JavaScript of a text."""
 
     def parse(self, data):
         """Parse data, or raise ValueError if that takes longer than the time left."""
@@ -269,13 +498,10 @@ class _ParseTime:
         # Parser instances are local because requests may run concurrently.
         parser = Parser(_JAVASCRIPT)
         parser.timeout_micros = micros
-        start = time.thread_time()
         try:
-            tree = parser.parse(data)
+            tree = self.charge(parser.parse, data)
         except ValueError:  # what 0.25.2 raises for a timeout
             tree = None
-        finally:
-            self.left -= time.thread_time() - start
         if tree is None:  # what the binding documents for a timeout
             # The timeout is wall-clock time, so when the OS runs something
             # else, a parse can run out having been charged less than the time
@@ -322,12 +548,15 @@ def _compress_javascript(source, parse_time):
     return candidate.decode("utf-8") if signature == new_signature else source
 
 
-def _compress_block(source, language, parse_time):
+def _compress_block(source, language, python_time, parse_time):
     try:
-        if len(source.encode("utf-8")) > _MAX_CODE_BYTES:
+        size = len(source.encode("utf-8"))
+        if size > _MAX_CODE_BYTES:
             return source
         if language in {"python", "py"}:
-            return _compress_python(source)
+            if size > _MAX_PYTHON_BYTES or python_time.left <= 0:
+                return source
+            return python_time.charge(_compress_python, source)
         if language in {"javascript", "js"}:
             return _compress_javascript(source, parse_time)
     except (UnicodeError, RecursionError, MemoryError, ValueError):
@@ -343,7 +572,7 @@ def _has_line(code, pattern):
     return any(pattern.fullmatch(line.rstrip("\r\n")) for line in _LINES.findall(code))
 
 
-def _compress_fenced(lines, indent, language, closing, parse_time):
+def _compress_fenced(lines, indent, language, closing, python_time, parse_time):
     """Compress a fence's content lines as CommonMark reads them.
 
     CommonMark removes the opening fence's indentation from each content line,
@@ -362,7 +591,7 @@ def _compress_fenced(lines, indent, language, closing, parse_time):
     source = "".join(line[indent:] if line.startswith(prefix) else line.lstrip(" ") for line in lines)
     if _has_line(source, closing):
         return original
-    compressed = _compress_block(source, language, parse_time)
+    compressed = _compress_block(source, language, python_time, parse_time)
     if compressed == source or _has_line(compressed, closing):
         return original
     return "".join(prefix + line if line.strip("\r\n") else line for line in _LINES.findall(compressed))
@@ -374,18 +603,23 @@ def compress_code_blocks(text: str) -> str:
     Code in an indented fence, such as one in a list item, keeps the fence's
     indentation. Unknown languages, unfinished fences, invalid code, code
     indented less than its fence, code with a line that could close its fence
-    before or after compressing, and blocks over 256 KB pass through
-    unchanged. Python is invalid if it doesn't compile, JavaScript only if
-    Tree-sitter can't parse it. All the JavaScript blocks of text share 0.5 s
-    of parsing, in the CPU time of the thread compressing them, and one that
-    doesn't parse in the time left also passes through, as do the JavaScript
-    blocks after it. No user-provided code is executed.
+    before or after compressing, blocks over 256 KB, and Python blocks over
+    80 KB or that ast.parse or compile() would take long on (see
+    _parses_quickly and _compiles_quickly) pass through unchanged. Python is
+    invalid if it doesn't compile, JavaScript only if Tree-sitter can't parse
+    it. All the JavaScript blocks of text share 0.5 s of parsing, in the CPU
+    time of the thread compressing them, and one that doesn't parse in the
+    time left also passes through, as do the JavaScript blocks after it. All
+    the Python blocks share another 0.5 s of compacting, counted the same
+    way, and the Python blocks after those that used it up pass through. No
+    user-provided code is executed.
     """
     # Markdown line boundaries are CR/LF. str.splitlines also splits characters
     # such as vertical tabs that may occur inside a source string literal.
     lines = [line for line in _LINES.findall(text) if line]
     output = []
     index = 0
+    python_time = _CPUTime(_PYTHON_SECONDS)
     parse_time = _ParseTime(_JS_PARSE_SECONDS)
     while index < len(lines):
         opening = _OPEN_FENCE.fullmatch(lines[index].rstrip("\r\n"))
@@ -403,7 +637,7 @@ def compress_code_blocks(text: str) -> str:
             break
         language = info.strip().split(maxsplit=1)[0].lower() if info.strip() else ""
         indent = len(lines[index]) - len(lines[index].lstrip(" "))
-        output.extend((lines[index], _compress_fenced(lines[index + 1:end], indent, language, closing, parse_time),
-                       lines[end]))
+        compressed = _compress_fenced(lines[index + 1:end], indent, language, closing, python_time, parse_time)
+        output.extend((lines[index], compressed, lines[end]))
         index = end + 1
     return "".join(output)

@@ -197,7 +197,8 @@ def test_python_reflection_check_reads_each_node_once(monkeypatch, quotes):
         patch.setattr(ast, "iter_child_nodes", children)
         compressed = contents(compress_code_blocks(fenced(source)))
     assert compressed == f"def items (item ):\n return {text}\n"
-    assert len(read) == nodes
+    # twice to tell how long compiling takes, once in the reflection check
+    assert len(read) == 3 * nodes
 
 
 @pytest.mark.parametrize("source", [
@@ -403,6 +404,229 @@ def test_javascript_after_python_slower_than_the_parse_time_is_still_compacted(m
     compacted = compress_code_blocks(VALID_JAVASCRIPT)
     assert compacted != VALID_JAVASCRIPT
     assert compress_code_blocks(python + VALID_JAVASCRIPT) == compress_code_blocks(python) + compacted
+
+
+VALID_PYTHON = fenced("def f():\n\n    return 42\n")
+
+
+def test_python_blocks_of_a_prompt_share_the_compaction_time(monkeypatch):
+    # Compacting each block takes 0.3 s of CPU time: the first two use up the
+    # 0.5 s, so the third passes through
+    compacted = compress_code_blocks(VALID_PYTHON)
+    assert compacted != VALID_PYTHON
+    monkeypatch.setattr("compressor.code.time", Clocks(wall_step=0.0, cpu_step=0.3))
+    assert compress_code_blocks(VALID_PYTHON * 3) == compacted * 2 + VALID_PYTHON
+
+
+def test_python_compaction_time_counts_only_this_threads_cpu_time(monkeypatch):
+    compacted = compress_code_blocks(VALID_PYTHON)
+    monkeypatch.setattr("compressor.code.time", Clocks(wall_step=1.0, cpu_step=0.001))
+    assert compress_code_blocks(VALID_PYTHON * 3) == compacted * 3
+
+
+def test_python_and_javascript_use_up_only_their_own_time(monkeypatch):
+    python, javascript = compress_code_blocks(VALID_PYTHON), compress_code_blocks(VALID_JAVASCRIPT)
+    # Each block's compacting, and each parse, takes 0.3 s of CPU time
+    monkeypatch.setattr("compressor.code.time", Clocks(wall_step=0.0, cpu_step=0.3))
+    assert (compress_code_blocks(VALID_PYTHON * 3 + VALID_JAVASCRIPT * 2)
+            == python * 2 + VALID_PYTHON + javascript + VALID_JAVASCRIPT)
+    assert (compress_code_blocks(VALID_JAVASCRIPT * 2 + VALID_PYTHON * 3)
+            == javascript + VALID_JAVASCRIPT + python * 2 + VALID_PYTHON)
+
+
+def test_python_after_quickly_rejected_code_is_still_compacted():
+    broken = fenced("def broken(:\n")
+    assert compress_code_blocks(broken * 3 + VALID_PYTHON) == broken * 3 + compress_code_blocks(VALID_PYTHON)
+
+
+# One of each kind of scope: function, async function, class, lambda and the
+# four kinds of comprehension
+SCOPES = ("def f():\n\n    return 0\n", "async def f():\n\n    return 0\n", "class C:\n\n    x = 0\n",
+          "x = lambda:  0\n", "x = [a  for a in b]\n", "x = {a  for a in b}\n", "x = {a: a  for a in b}\n",
+          "x = (a  for a in b)\n")
+
+
+def nested_functions(depth):
+    return "".join("    " * level + f"def f{level}():\n\n" for level in range(depth)) + "    " * depth + "return 0\n"
+
+
+def returns_through_finally(returns):
+    # compile() writes the finally block, of 1,000 nodes, for each return and
+    # twice more
+    return ("def f(a):\n\n    try:\n" + "        if a:  return 1\n" * returns + "    finally:\n"
+            + "        x  =  1\n" * 250)
+
+
+def nested_finally(depth):
+    # Each try statement in a finally block doubles the code compile() writes
+    # for what that holds
+    return "".join("    " * level + "try:\n" + "    " * level + "    x  =  1\n" + "    " * level + "finally:\n"
+                   for level in range(depth)) + "    " * depth + "x  =  1\n"
+
+
+def binding(names, reordered=False):
+    # compile() writes code for each name a pattern binds, and for an
+    # or-pattern code putting the names each alternative binds in the order
+    # the first binds them
+    pattern = "[" + ", ".join(f"v{i}" for i in range(names)) + "]"
+    if reordered:
+        pattern += " | [" + ", ".join(f"v{i}" for i in reversed(range(names))) + "]"
+    return f"match x:\n\n    case {pattern}:\n        pass\n"
+
+
+def keywords(count, form="f({})\n"):
+    # compile() compares each keyword with all the others
+    return form.format(", ".join(f"k{i}  =  0" for i in range(count)))
+
+
+def names_used_further_in(count):
+    # Each scope gets a copy of the names the functions around it bind, and a
+    # function puts a cell in front of its code for each one used further in
+    names = [f"v{i}" for i in range(count)]
+    assigned, used = "  =  ".join(names), ", ".join(names)
+    return f"def f():\n\n    {assigned}  =  0\n    return lambda: ({used})\n"
+
+
+def declared_global(count):
+    names = ", ".join(f"v{i}" for i in range(count))
+    return f"global {names}\n\nf  =  lambda: 0\n"
+
+
+def not_passed_on(count):
+    # The names the module and a class bind are globals and attributes
+    names = "  =  ".join(f"v{i}" for i in range(count))
+    return f"{names}  =  0\n\nclass C:\n\n    {names}  =  0\n\n    def f(self):\n\n        return lambda: 0\n"
+
+
+def folds(count):
+    # Operations on two numbers are computed before compiling, and the ints
+    # computed could have the same hash
+    return "x  =  [" + ", ".join(["1  +  1"] * count) + "]\n"
+
+
+def f_string(fields):
+    return 'x  =  f"' + "{a}" * fields + '"\n'
+
+
+def type_parameters(count):
+    # The bound of each type parameter is evaluated in a scope of its own,
+    # which sees all the type parameters
+    return "def f[" + ", ".join(f"T{i}: int" for i in range(count)) + "]():\n\n    return 0\n"
+
+
+def type_alias(names):
+    # The value of a type alias is evaluated in a scope of its own, and the
+    # alias is bound in the scope around it
+    assigned = "  =  ".join(f"v{i}" for i in range(names - 1))
+    return f"def f():\n\n    {assigned}  =  0\n    type A  =  int\n"
+
+
+BEFORE_3_12 = pytest.mark.skipif(sys.version_info >= (3, 12), reason="Python 3.12 parses f-strings quickly")
+TYPE_PARAMETERS = pytest.mark.skipif(sys.version_info < (3, 12), reason="type parameters are new in Python 3.12")
+
+
+# Each pair is at a limit and just over it: 3,000 scopes (before Python 3.12
+# compile() takes time growing with the square of the number of identical
+# scopes on different lines), scopes nested 20 deep, and code that makes
+# compile() write code for 100,000 nodes more than it has. That is 100,000
+# nodes for 99 returns through the finally block, 74,000 and 147,000 for try
+# statements nested 13 and 14 deep, 99,500 and 100,200 for 315 and 316 names
+# bound, and 91,000 and 101,000 for 28 and 29 names bound in two orders. Then
+# 1,000 keywords of a call, a class and a class pattern, a scope that sees
+# 1,000 names a function binds or 1,000 names declared global, 2,000
+# operations on two numbers, and an f-string with 1,000 braces (only before
+# Python 3.12 do f-strings take ast.parse long). Names the module and a class
+# bind don't count. Since Python 3.12, the scopes of type parameters and type
+# aliases count too: 1,000 type parameters with bounds, and a type alias in a
+# function binding 1,000 names with it.
+@pytest.mark.parametrize(("source", "compiled"), [
+    ("".join(SCOPES) * 375, True),
+    ("".join(SCOPES) * 375 + SCOPES[0], False),
+    (nested_functions(20), True),
+    (nested_functions(21), False),
+    (returns_through_finally(99), True),
+    (returns_through_finally(100), False),
+    (nested_finally(13), True),
+    (nested_finally(14), False),
+    (binding(315), True),
+    (binding(316), False),
+    (binding(28, reordered=True), True),
+    (binding(29, reordered=True), False),
+    (keywords(1000), True),
+    (keywords(1001), False),
+    (keywords(1000, "class C({}):\n\n    pass\n"), True),
+    (keywords(1001, "class C({}):\n\n    pass\n"), False),
+    (keywords(1000, "match x:\n\n    case C({}):\n        pass\n"), True),
+    (keywords(1001, "match x:\n\n    case C({}):\n        pass\n"), False),
+    (names_used_further_in(1000), True),
+    (names_used_further_in(1001), False),
+    (declared_global(1000), True),
+    (declared_global(1001), False),
+    (not_passed_on(1001), True),
+    (folds(2000), True),
+    (folds(2001), False),
+    (f_string(1000), True),
+    pytest.param(f_string(1001), False, marks=BEFORE_3_12),
+    pytest.param(type_parameters(1000), True, marks=TYPE_PARAMETERS),
+    pytest.param(type_parameters(1001), False, marks=TYPE_PARAMETERS),
+    pytest.param(type_alias(1000), True, marks=TYPE_PARAMETERS),
+    pytest.param(type_alias(1001), False, marks=TYPE_PARAMETERS),
+], ids=["3000-scopes", "3001-scopes", "scopes-20-deep", "scopes-21-deep", "99-returns-through-finally",
+        "100-returns-through-finally", "finally-13-deep", "finally-14-deep", "315-names-bound", "316-names-bound",
+        "28-names-reordered", "29-names-reordered", "1000-keywords", "1001-keywords", "1000-class-keywords",
+        "1001-class-keywords", "1000-pattern-keywords", "1001-pattern-keywords", "1000-names-used-further-in",
+        "1001-names-used-further-in", "1000-names-declared-global", "1001-names-declared-global",
+        "1001-names-not-passed-on", "2000-folds", "2001-folds", "1000-f-string-braces", "1001-f-string-braces",
+        "1000-type-parameters", "1001-type-parameters", "1000-names-with-type-alias", "1001-names-with-type-alias"])
+def test_python_that_compile_would_take_long_on_passes_through_uncompiled(monkeypatch, source, compiled):
+    compiles = []
+
+    def compile_(*args, **kwargs):
+        compiles.append(args)
+        return compile(*args, **kwargs)
+
+    monkeypatch.setattr("compressor.code.compile", compile_, raising=False)
+    result = contents(compress_code_blocks(fenced(source)))
+    # Compared as bools: pytest's diff of strings this long would take minutes
+    compacted, same_tree = result != source, ast.dump(ast.parse(result)) == ast.dump(ast.parse(source))
+    assert compacted == compiled
+    assert bool(compiles) == compiled
+    assert same_tree
+
+
+def ordinary_python(size):
+    """Python like a real module's, of classes with distinct names, up to size bytes."""
+    units, total = [], 0
+    while True:
+        unit = (f"class Account{len(units)}:\n"
+                f"    \"\"\"A customer's account.\"\"\"\n\n"
+                f"    def __init__(self, owner, balance=0):\n"
+                f"        self.owner = owner\n"
+                f"        self.balance = balance\n\n"
+                f"    def deposit(self, amount):\n"
+                f"        # amounts are in cents\n"
+                f"        if amount <= 0:\n"
+                f"            raise ValueError(\"amount must be positive\")\n"
+                f"        self.balance += amount\n"
+                f"        return self.balance\n\n\n")
+        if total + len(unit) > size:
+            return "".join(units)
+        units.append(unit)
+        total += len(unit)
+
+
+def test_python_up_to_80_kb_is_compacted_and_larger_passes_through():
+    source = ordinary_python(80_000)
+    assert 79_000 < len(source.encode()) <= 80_000
+    assert source.count("\n") > 3000
+    compressed = contents(compress_code_blocks(fenced(source)))
+    larger = fenced(source + "x  =  1\n" * 200)
+    # Compared as bools: pytest's diff of strings this long would take minutes
+    same_tree = ast.dump(ast.parse(compressed)) == ast.dump(ast.parse(source))
+    unchanged = compress_code_blocks(larger) == larger
+    assert len(compressed) < len(source)
+    assert same_tree
+    assert unchanged
 
 
 PROJECT = Path(__file__).resolve().parents[1]
