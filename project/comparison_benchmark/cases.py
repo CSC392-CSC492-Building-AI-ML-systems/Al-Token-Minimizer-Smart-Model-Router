@@ -186,7 +186,7 @@ CASES = (
     {
         "id": "code-heavy-json-endpoint",
         "question": "Show a Python example of a FastAPI POST endpoint that accepts a JSON request body validated with a Pydantic item model.",
-        "paraphrase": "How do I define a POST route that uses a Pydantic schema to receive JSON data?",
+        "paraphrase": "How do I define a POST route that receives JSON data checked by a Pydantic schema?",
         "expected_evidence": "class Item(BaseModel)",
         "expected_answer_evidence": "BaseModel",
         "system": "Answer with a concise Python code example using only the supplied context.",
