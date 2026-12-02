@@ -112,6 +112,18 @@ def test_the_command_line_turns_away_a_bad_threshold_before_loading_the_model(mo
     assert f"--threshold: expected a number from 0 to 2, got {threshold!r}" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("threshold", ["0", "2"])
+def test_the_command_line_takes_a_threshold_of_0_or_2(monkeypatch, capsys, threshold):
+    # the configured threshold is then 0.04, which --threshold wins over
+    monkeypatch.delenv("SEMANTIC_CACHE_DISTANCE_THRESHOLD", raising=False)
+    vectorizer = SimpleNamespace(embed_many=lambda texts: [[1.0, 0.0] for _ in texts])
+    monkeypatch.setattr(semantic, "_get_vectorizer", lambda: vectorizer)
+
+    evaluate.cli(["--threshold", threshold, "--json"])
+
+    assert json.loads(capsys.readouterr().out)["threshold"] == float(threshold)
+
+
 def test_the_command_line_prints_standard_json(monkeypatch, capsys):
     monkeypatch.delenv("SEMANTIC_CACHE_DISTANCE_THRESHOLD", raising=False)
     vectorizer = SimpleNamespace(embed_many=lambda texts: [[1.0, 0.0] for _ in texts])  # all the same meaning
