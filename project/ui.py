@@ -647,7 +647,7 @@ with tab_kb:
 
         if status["state"] == "error":
             st.error(f"The last rebuild failed ({status['error']}), see logs/app.log.")
-        elif status["index_version"] is None or not status["up_to_date"]:
+        elif status["state"] != "rebuilding" and (status["index_version"] is None or not status["up_to_date"]):
             st.warning("The index doesn't match the pages yet. Rebuild it so /ask uses the current pages.")
 
         b1, b2, _ = st.columns([1, 1, 4])

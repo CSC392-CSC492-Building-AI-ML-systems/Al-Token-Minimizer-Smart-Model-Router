@@ -659,3 +659,18 @@ def test_an_error_while_waiting_for_a_rebuild_is_shown_after_the_page_is_drawn_a
     assert not app.success
     assert not app.error
     assert not app.code
+
+
+# While the index is rebuilding the tab says so, and doesn't also say to rebuild it
+@pytest.mark.parametrize("action, warnings", [
+    (lambda at: at.run(), []),
+    (add_page, ["Still rebuilding, press Refresh in a moment."]),
+], ids=["page-drawn", "add-a-page"])
+def test_the_tab_doesnt_ask_for_a_rebuild_while_one_is_going(app, monkeypatch, action, warnings):
+    stay_rebuilding(monkeypatch)
+    action(app)
+
+    [kb] = [tab for tab in app.tabs if tab.label == "Knowledge Hub"]
+    assert [w.value for w in kb.warning] == warnings
+    assert [m.value for m in kb.metric if m.label == "Index"] == ["Rebuilding..."]
+    assert not app.exception
