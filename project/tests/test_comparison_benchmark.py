@@ -536,16 +536,25 @@ def test_only_the_benchmark_tries_a_direct_call_again(monkeypatch):
     assert waits == list(benchmark_run.RETRY_WAITS)
 
 
-@pytest.mark.parametrize("value", ["0", "9", "nan", "inf"])
+@pytest.mark.parametrize("value", ["0", "9", "nan", "86401", "1e10", "inf"])
 def test_direct_calls_refuse_the_timeouts_main_refuses(monkeypatch, value):
-    # Gemini refuses a deadline under 10s, and NaN or infinity can't be made milliseconds
+    # Gemini refuses a deadline under 10s, NaN or infinity can't be made milliseconds,
+    # and a socket can't wait as long as 1e10 seconds
     from comparison_benchmark import setup
 
     before_main(monkeypatch)
     monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", value)
 
-    with pytest.raises(ValueError, match="at least 10"):
+    with pytest.raises(ValueError, match="must be from 10 to 86400 seconds"):
         setup.setup_gemini()
+
+
+def test_direct_calls_check_the_timeout_as_main_does():
+    # setup.py has its own copy of the bounds, as main can't be imported before setup_gemini
+    import main
+    from comparison_benchmark import setup
+
+    assert (setup.MIN_TIMEOUT_SECONDS, setup.MAX_TIMEOUT_SECONDS) == (main.MIN_TIMEOUT_SECONDS, main.MAX_TIMEOUT_SECONDS)
 
 
 class RateLimited(Exception):

@@ -5,6 +5,10 @@ from pathlib import Path
 FREE_GEMINI_MODEL = "gemini-3.5-flash-lite"
 # The benchmark's own index, so the server's (which has the pages users added) isn't used or rebuilt
 INDEX_DIR = Path(__file__).parent / "results" / "index"
+# The GEMINI_TIMEOUT_SECONDS main.py accepts: its MIN_TIMEOUT_SECONDS and
+# MAX_TIMEOUT_SECONDS (main can't be imported before setup_gemini)
+MIN_TIMEOUT_SECONDS = 10
+MAX_TIMEOUT_SECONDS = 86_400
 
 
 def setup_kb(strategy=None):
@@ -40,8 +44,9 @@ def _timeout_seconds():
     import os
 
     seconds = float(os.environ.get("GEMINI_TIMEOUT_SECONDS", "120"))
-    if not 10 <= seconds < float("inf"):  # (turns away NaN too)
-        raise ValueError("GEMINI_TIMEOUT_SECONDS must be at least 10 seconds, Gemini refuses a shorter deadline")
+    if not MIN_TIMEOUT_SECONDS <= seconds <= MAX_TIMEOUT_SECONDS:  # (turns away NaN too)
+        raise ValueError(f"GEMINI_TIMEOUT_SECONDS must be from {MIN_TIMEOUT_SECONDS} to {MAX_TIMEOUT_SECONDS} "
+                         "seconds (Gemini refuses a shorter deadline)")
     return seconds
 
 
