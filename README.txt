@@ -361,7 +361,11 @@ with no shared root (true and false, faster and slower, safe and dangerous, the
 same and different), which no check catches. The checks miss other kinds too,
 which cache.evaluate doesn't have: a plain word in another letter case after
 another change (String and string, or "Is True a keyword in Python?" and "In
-Python, is true a keyword?", 0.004), opposites that share a root but aren't a
+Python, is true a keyword?", 0.004), a modal or a form of be, do or have
+swapped for another, as rewordings do too (must and can, can and should, was
+and is, or did and does: "Must a Python class have an __init__ method?" and
+"Can ...?", 0.028, "Who was the CEO of Twitter?" and "Who is the CEO of
+Twitter?", 0.014), opposites that share a root but aren't a
 word and that word with a negative prefix (inbound and outbound, 0.028), a
 negation without its apostrophe or not in the list (isnt, cant, hardly: 0.017
 to 0.032), an amount that isn't a number, changed or with other words around

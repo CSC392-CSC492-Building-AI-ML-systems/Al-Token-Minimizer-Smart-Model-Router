@@ -26,9 +26,10 @@ or one has more of the word and and fewer of or ("admins and active" and
 "admins or active").
 What these leave, like a word swapped for its opposite with no shared root
 (true and false, faster and slower), a negation or an amount they don't know
-(isnt, hardly, a dozen) or a comma for a colon ({a: b} and {a, b}), is as close
-as a rewording, and no threshold tells it apart, so a request opts in to this
-cache (cache="use" in main.py).
+(isnt, hardly, a dozen), a comma for a colon ({a: b} and {a, b}) or a modal or
+a form of be, do or have swapped for another (must and can, was and is, as
+rewordings swap do and can too), is as close as a rewording, and no threshold
+tells it apart, so a request opts in to this cache (cache="use" in main.py).
 A question over QUESTION_TOKENS without its code blocks is
 neither stored nor looked up: pasted text that long outweighs the question in
 the embedding, so another question about the same text would match it. A paste
