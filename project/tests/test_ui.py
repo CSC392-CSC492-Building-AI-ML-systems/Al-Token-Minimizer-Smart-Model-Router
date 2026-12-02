@@ -20,6 +20,7 @@ import pytest
 import requests
 from streamlit import config
 from streamlit.testing.v1 import AppTest
+from urllib3.exceptions import LocationParseError
 
 import ask
 
@@ -836,3 +837,49 @@ def test_errors_are_shown_as_text(app, monkeypatch, stubs, action, message):
     assert f"{message}: no API at {LEAK_AS_TEXT}" in sent
     assert not [text for text in sent if "![" in text], "Markdown would load the image"
     assert not app.exception
+
+
+TYPO = "http://127.0.0..1:8000"
+TYPO_ERROR = "Failed to parse: '127.0.0..1', label empty or too long"
+
+
+def typo(*args, **kwargs):  # what requests raises for TYPO: urllib3's error, a ValueError, passed on as it is
+    raise LocationParseError("'127.0.0..1', label empty or too long")
+
+
+@pytest.mark.parametrize("stubs, action, message", [
+    ({"post": typo}, send, "Could not reach the API"),
+    ({"get": typo}, press("Load summary"), "Could not reach the API"),
+    ({"request": typo}, lambda at: at.run(), "Could not reach the API"),
+    ({"get": typo}, press("Load / refresh"), "Could not load the cache"),
+    ({"get": listed, "delete": typo}, lambda at: [press(label)(at) for label in ("Load / refresh", "Delete")],
+     "Could not delete the entry"),
+    ({"get": listed, "delete": typo}, clear_cache, "Could not clear the cache"),
+], ids=["ask", "telemetry", "knowledge-hub", "load-the-cache", "delete-an-entry", "clear-the-cache"])
+def test_a_typo_in_the_api_url_is_shown_as_an_error(app, monkeypatch, stubs, action, message):
+    for name, stub in stubs.items():
+        monkeypatch.setattr(requests, name, stub)
+    action(app)
+
+    assert f"{message}: {TYPO_ERROR}" in [as_text(text) for text in markdown_sent(app)]
+    assert not app.exception
+
+
+def test_a_typo_in_the_api_url_is_refused_before_anything_is_sent(monkeypatch):
+    # the real requests, which the Knowledge Hub tab calls on every run: urllib3 refuses the host
+    # before it opens a connection
+    monkeypatch.setenv("no_proxy", "*")  # straight to the host, whatever HTTP proxy is set
+    real_request = requests.request
+
+    def request(method, url, **kwargs):
+        if not url.startswith(TYPO):
+            raise requests.ConnectionError("no API in these tests")
+        return real_request(method, url, **kwargs)
+
+    monkeypatch.setattr(requests, "request", request)
+    at = AppTest.from_file(str(UI), default_timeout=30).run()
+    [box] = [t for t in at.text_input if t.label == "API base URL"]
+    box.input(TYPO).run()
+
+    assert f"Could not reach the API: {TYPO_ERROR}" in [as_text(text) for text in markdown_sent(at)]
+    assert not at.exception

@@ -79,7 +79,9 @@ def send_request(body, prompt, compression, cache_mode):
     try:
         with st.spinner("Waiting for Gemini..."):
             resp = requests.post(f"{api_url}/ask", json=body, timeout=timeout)
-    except requests.RequestException as exc:
+    # ValueError too: for a typo in the API base URL, like http://127.0.0..1:8000, urllib3
+    # raises a LocationParseError, which requests passes on as it is
+    except (requests.RequestException, ValueError) as exc:
         st.error(f"Could not reach the API: {literal(exc)}")
         return
     if resp.ok:
@@ -136,7 +138,7 @@ def clear_whole_cache():
     try:
         requests.delete(f"{api_url}/cache", timeout=timeout).raise_for_status()
         st.session_state.cache_msg = "Exact cache cleared."
-    except requests.RequestException as exc:
+    except (requests.RequestException, ValueError) as exc:
         st.session_state.cache_msg = f"Could not clear the cache: {literal(exc)}"
     st.session_state.confirm_clear = False
     load_cache()
@@ -515,7 +517,7 @@ with tab_telemetry:
             params["until"] = until
         try:
             resp = requests.get(f"{api_url}/telemetry/summary", params=params, timeout=timeout)
-        except requests.RequestException as exc:
+        except (requests.RequestException, ValueError) as exc:
             st.error(f"Could not reach the API: {literal(exc)}")
         else:
             if resp.ok:
@@ -605,7 +607,7 @@ def kb_call(method, path, *, keep_error=False, **kwargs):
     `keep_error` after keeping it in st.session_state.kb_error for the tab to show."""
     try:
         resp = requests.request(method, f"{api_url}{path}", timeout=timeout, **kwargs)
-    except requests.RequestException as exc:
+    except (requests.RequestException, ValueError) as exc:
         error = [f"Could not reach the API: {literal(exc)}"]
     else:
         if resp.ok:
