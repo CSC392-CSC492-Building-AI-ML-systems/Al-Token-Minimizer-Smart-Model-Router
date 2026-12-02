@@ -375,6 +375,86 @@ def test_javascript_parse_time_limit_warns_nothing():
     assert (result.returncode, result.stdout, result.stderr) == (0, "True\nUse the progress_callback in parse()\n", "")
 
 
+# Python warns about the regex's invalid escape sequences as it parses them (a
+# DeprecationWarning before Python 3.12, a SyntaxWarning since), and about "is"
+# with a literal as it compiles it. A backslash before a brace in an f-string
+# is an invalid escape sequence too, and since Python 3.12 tokenize also warns
+# about it
+PYTHON_WITH_WARNINGS = {
+    "invalid escape": (
+        'import re\n\n\ndef parse_date(text):\n    match = re.search("(\\d{4})-(\\d{2})", text)\n'
+        "    if match is None:\n        return None\n    return tuple(\n        int(part) for part in match.groups()\n    )\n"
+    ),
+    "is with a literal": (
+        "def is_empty(items):\n    if len(items) is 0:\n        return True\n    return all(\n"
+        "        item is None for item in items\n    )\n"
+    ),
+    "backslash before a brace": (
+        'def latex(command, text):\n    if not text:\n        return text\n    return f"\\{command}{{{text}}}"\n'
+    ),
+}
+
+
+@pytest.mark.parametrize("option", ["default", "error"])
+@pytest.mark.parametrize("source", PYTHON_WITH_WARNINGS.values(), ids=PYTHON_WITH_WARNINGS)
+def test_python_with_warnings_is_compacted_silently(option, source):
+    # Shown, the warning was printed for each request; -W error made it a
+    # SyntaxError, so the code wasn't compacted
+    script = (
+        "import sys\n"
+        "from compressor.code import compress_code_blocks\n"
+        "prompt = sys.stdin.read()\n"
+        "print([compress_code_blocks(prompt) != prompt for request in range(3)])\n"
+    )
+    result = run_python(option, script, fenced(source))
+    assert (result.returncode, result.stdout, result.stderr) == (0, "[True, True, True]\n", "")
+
+
+def test_python_with_warnings_still_warns_elsewhere():
+    # exec() names code "<string>" too, as tokenize does: only tokenize's
+    # warning, about a backslash before a brace, is ignored for it
+    sources = [(source, "<prompt>") for source in PYTHON_WITH_WARNINGS.values()]
+    sources.append((PYTHON_WITH_WARNINGS["invalid escape"], "<string>"))
+    script = (
+        "import compressor.code\n"
+        f"for source, filename in {sources!r}:\n"
+        "    try:\n"
+        "        compile(source, filename, 'exec')\n"
+        "    except SyntaxError:\n"  # what -W error makes the warning
+        "        print('warned')\n"
+    )
+    result = run_python("error", script, "")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "warned\n" * len(sources), "")
+
+
+# tokenize's warning about a backslash before a brace, as Python 3.12 and 3.13
+# word it and as 3.14 does
+BRACE_ESCAPE_WARNINGS = {
+    "3.12": "invalid escape sequence '\\{'",
+    "3.14": '"\\{" is an invalid escape sequence. Such sequences will not work in the future. '
+            'Did you mean "\\\\{"? A raw string is also an option.',
+}
+
+
+@pytest.mark.parametrize("message", BRACE_ESCAPE_WARNINGS.values(), ids=BRACE_ESCAPE_WARNINGS)
+def test_tokenize_warning_about_a_brace_is_ignored_as_each_python_words_it(message):
+    # This interpreter may word it either way or not warn at all, so the warnings
+    # are sent as tokenize sends them; the same warning about \d still shows
+    messages = [message, message.replace("{", "}"), message.replace("{", "d")]
+    script = (
+        "import warnings\n"
+        "import compressor.code\n"
+        f"for message in {messages!r}:\n"
+        "    try:\n"
+        "        warnings.warn_explicit(message, SyntaxWarning, '<string>', 1)\n"
+        "        print('ignored')\n"
+        "    except SyntaxWarning:\n"
+        "        print('warned')\n"
+    )
+    result = run_python("error", script, "")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "ignored\nignored\nwarned\n", "")
+
+
 def test_multiple_fences_only_change_supported_bodies():
     python = "def f():\n    return 42\n"
     javascript = "function f( ) {\n    return 42;\n}\n"

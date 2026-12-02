@@ -152,12 +152,33 @@ def _join_python(tokens):
     return "".join(parts)
 
 
+# Python warns about some valid code each time it parses or compiles it, such
+# as an invalid escape sequence in a plain string (a DeprecationWarning before
+# Python 3.12) or "is" with a literal. Shown, such a warning would be printed
+# for every request with that code, and -W error would make it a SyntaxError
+# and leave the code uncompacted. So the code is parsed and compiled as this
+# file, and warnings about it are ignored, once here, as
+# warnings.catch_warnings isn't thread-safe. Since Python 3.12 tokenize warns
+# too, about a backslash before a brace in an f-string, and it can't be given a
+# filename: it always says "<string>", which exec() uses as well. So for
+# "<string>" only that warning is ignored, by its message, in both of its
+# wordings: invalid escape sequence '\{' (3.12 and 3.13), and "\{" is an
+# invalid escape sequence. ... (since 3.14).
+_PYTHON_FILENAME = "<compression>"
+warnings.filterwarnings("ignore", category=SyntaxWarning, module=re.escape(_PYTHON_FILENAME) + r"\Z")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=re.escape(_PYTHON_FILENAME) + r"\Z")
+warnings.filterwarnings(
+    "ignore", message=r"""invalid escape sequence '\\[{}]'|"\\[{}]" is an invalid escape sequence""",
+    category=SyntaxWarning, module=r"<string>\Z",
+)
+
+
 def _compress_python(source):
     try:
-        original = ast.parse(source, type_comments=True)
+        original = ast.parse(source, _PYTHON_FILENAME, type_comments=True)
         # ast.parse alone also accepts incomplete executable contexts such as
         # a top-level return. Compiling checks them without executing anything.
-        compile(original, "<compression>", "exec")
+        compile(original, _PYTHON_FILENAME, "exec")
         original_tokens = _python_tokens(source)
         if any(
             (item.type == tokenize.COMMENT and _PYTHON_DIRECTIVE.search(item.string))
@@ -176,7 +197,7 @@ def _compress_python(source):
         candidate = _join_python(tokens)
         if len(candidate) >= len(source):
             return source
-        parsed = ast.parse(candidate, type_comments=True)
+        parsed = ast.parse(candidate, _PYTHON_FILENAME, type_comments=True)
         if ast.dump(original) != ast.dump(parsed):
             return source
         if _python_payload(tokens) != _python_payload(_whole_strings(_python_tokens(candidate), candidate)):
