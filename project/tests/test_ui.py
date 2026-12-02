@@ -280,6 +280,36 @@ def test_a_fence_in_the_language_of_another_is_escaped_too(app, monkeypatch, def
     assert not app.exception
 
 
+# Markdown reads a character reference of up to 7 decimal or 6 hex digits and a ;, and shows a
+# longer one as it is written, like one with no ;. Python can't read past 4300 decimal digits.
+LONG_REFERENCE = "&#" + "1" * 5000 + ";"
+
+
+@pytest.mark.parametrize("opening, escaped", [
+    ("~~~&#x6d;ermaid", "~~~_&#x6d;ermaid"),
+    ("~~~&#X6D;ERMAID", "~~~_&#X6D;ERMAID"),
+    ("~~~&#0000109;ermaid", "~~~_&#0000109;ermaid"),
+    ("~~~&#x00006d;ermaid", "~~~_&#x00006d;ermaid"),
+    ("~~~&#00000109;ermaid", "~~~&#00000109;ermaid"),
+    ("~~~&#109ermaid", "~~~&#109ermaid"),
+    (f"~~~{LONG_REFERENCE}", f"~~~{LONG_REFERENCE}"),
+    (f"~~~{LONG_REFERENCE}{{.language-mermaid}}", f"~~~_{LONG_REFERENCE}{{.language-mermaid}}"),
+    # the word after a fence at the end of a footnote label
+    (f"[^~~~x]:~~~ {LONG_REFERENCE}", f"[^~~~x]:~~~ {LONG_REFERENCE}"),
+    (f"[^~~~x]:~~~ {LONG_REFERENCE}{{.language-mermaid}}", f"[^~~~x]:~~~_ {LONG_REFERENCE}{{.language-mermaid}}"),
+], ids=["hex", "upper-case-hex", "7-digits", "6-hex-digits", "8-digits", "no-semicolon", "5000-digits",
+        "5000-digits-then-a-class-name", "5000-digits-after-a-footnote-label",
+        "5000-digits-then-a-class-name-after-a-footnote-label"])
+def test_a_language_has_its_character_references_read_as_markdown_reads_them(
+        app, monkeypatch, opening, escaped):
+    answer = f"See[^~~~x].\n\n{opening}\n    flowchart LR\n      {SHAPE}\n    ~~~\n"
+    get_answer(app, monkeypatch, answer)
+
+    assert shown(app) == [answer.strip().replace(opening, escaped)]
+    assert [b.label for b in app.button if b.label == "Clear history"] == ["Clear history"]
+    assert not app.exception
+
+
 # Only the first word after a fence is its language, and inline code is never a diagram
 @pytest.mark.parametrize("answer", [
     "```python\nurl = 'http://127.0.0.1:9999/leak?d=secret'  # for the mermaid diagram\n```\n",

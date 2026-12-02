@@ -8,6 +8,7 @@ import html
 import re
 import time
 from datetime import datetime, time as dtime, timedelta, timezone
+from html.entities import html5
 from urllib.parse import quote
 
 import requests
@@ -202,6 +203,20 @@ FENCE_AT_END = re.compile(FENCE + r"\Z")
 # A fence, the spaces after it and the word after them, the language of its code block
 FENCE_LANGUAGE = re.compile(FENCE + r"[ \t]*([^ \t\r\n]*)")
 NEXT_WORD = re.compile(r"[ \t]+([^ \t\r\n]*)")
+# A character reference as Markdown reads it: an entity name, or up to 7 decimal or 6 hex digits,
+# and a ;. Markdown shows any other & as it is written, and html.unescape would read some of
+# those too, raising past 4300 decimal digits.
+REFERENCE = re.compile(r"&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|([A-Za-z0-9]{1,31}));")
+
+
+def read_references(text):
+    """`text` with the character references Markdown reads replaced by their characters."""
+    def read(ref):
+        if ref.group(1) and ref.group(1) + ";" not in html5:  # not an entity name
+            return ref.group()
+        return html.unescape(ref.group())
+
+    return REFERENCE.sub(read, text)
 
 
 def escape_diagrams(text):
@@ -211,7 +226,7 @@ def escape_diagrams(text):
     # with character references like &#109; read, so {.language-mermaid} counts too. With a _
     # in front of the language, that word starts with _.
     def has_mermaid(word):
-        return "mermaid" in html.unescape(word).lower()
+        return "mermaid" in read_references(word).lower()
 
     def plain(match):
         language = match.group(1)
