@@ -9,7 +9,8 @@ Neither fill_ touches the database. main.py calls one of them, then saves the re
 Field names are from a real gemini-3.5-flash reply: interaction.status / id /
 errors, and interaction.usage.total_input_tokens / total_output_tokens /
 total_thought_tokens / total_cached_tokens / total_tokens. Any of them can be
-missing, so everything is read with _get and left None if it isn't there.
+missing, so everything is read with _get and left None if it isn't there. A
+token count is left None too if it isn't an int from 0 to MAX_TOKEN_COUNT.
 record.model stays the model the request was sent to (main.MODEL). The reply's
 interaction.model can name another, e.g. the version behind it, and a cache hit
 or a failure only has the first, so all of a model's new rows are under one name
@@ -25,6 +26,9 @@ from google.genai import errors as genai_errors
 import db
 
 MAX_ERROR_MESSAGE = 300  # keep error text short, and it shouldn't carry the prompt
+# The most the db's INTEGER columns hold. A bigger number can't be saved, and the
+# request would be answered without its row. No real token count comes near it.
+MAX_TOKEN_COUNT = 2**63 - 1
 
 
 class UnreadableReply(Exception):
@@ -55,8 +59,10 @@ def _get(obj, name):
 
 
 def _int_or_none(value):
-    # a dict reply can have anything here, and the summary adds these up
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    # a dict reply can have anything here, and the summary adds these up. Even a
+    # typed reply can have any int, and one the db can't save would lose the row
+    is_int = isinstance(value, int) and not isinstance(value, bool)
+    return value if is_int and 0 <= value <= MAX_TOKEN_COUNT else None
 
 
 def reply_text(interaction):

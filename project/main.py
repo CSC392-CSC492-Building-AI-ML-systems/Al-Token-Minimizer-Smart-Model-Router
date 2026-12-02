@@ -18,7 +18,7 @@ import db
 from cache import semantic
 from compressor import pipeline
 from compressor.compressor_service import CompressorService
-from gemini_parse import UnreadableReply, fill_from_error, fill_from_interaction, reply_text
+from gemini_parse import MAX_TOKEN_COUNT, UnreadableReply, fill_from_error, fill_from_interaction, reply_text
 from kb import manage as kb_manage
 from kb.chunk import CHUNKERS, DEFAULT_STRATEGY as DEFAULT_KB_STRATEGY
 from kb.retrieve import retrieve
@@ -120,8 +120,9 @@ MODEL = _model()
 
 class _TokenCounter(GeminiTokenCounter):
     """GeminiTokenCounter, but a reply it can't read (e.g. a page from a proxy in
-    between, or a 200 with no count in it) fails as Gemini's error, like the same
-    reply to interactions.create does, not as ours."""
+    between, a 200 with no count in it, or a count below 0 or above
+    MAX_TOKEN_COUNT) fails as Gemini's error, like the same reply to
+    interactions.create does, not as ours."""
 
     def count(self, text):
         try:
@@ -145,6 +146,8 @@ class _TokenCounter(GeminiTokenCounter):
             raise UnreadableReply("the token count reply can't be read") from exc
         if not isinstance(tokens, int):  # e.g. an empty reply, which it reads as {}
             raise UnreadableReply("the token count reply has no count", status_code=200)
+        if not 0 <= tokens <= MAX_TOKEN_COUNT:
+            raise UnreadableReply("the token count reply's count is out of range", status_code=200)
         return tokens
 
 
@@ -400,6 +403,9 @@ def _answer(
         count_start = time.perf_counter()
         try:
             token_info = compressor_service.get_token_information()
+            # Each count fits the db, but a prompt's adds up its text's and its system prompt's
+            if max(token_info["uncompressed_input_tokens"], token_info["compressed_input_tokens"]) > MAX_TOKEN_COUNT:
+                raise UnreadableReply("the token counts add up to more than the db holds", status_code=200)
             record.input_tokens_raw = token_info["uncompressed_input_tokens"]
             record.input_tokens_compressed = token_info["compressed_input_tokens"]
         finally:

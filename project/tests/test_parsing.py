@@ -507,6 +507,81 @@ def test_real_sdk_token_count_reply_it_cant_read_or_tell_the_code_of(monkeypatch
     assert sent == []
 
 
+def count_tokens_by_text(counts, sent):
+    """A handler whose countTokens answers counts[text] for each text it's asked to count."""
+    def handler(request):
+        if request.url.path.endswith(":countTokens"):
+            [content] = json.loads(request.content)["contents"]
+            return httpx.Response(200, json={"totalTokens": counts[content["parts"][0]["text"]]})
+        sent.append(request)
+        return httpx.Response(200, json=real_body())
+
+    return handler
+
+
+SPACED_CODE = "```python\nx    =    1\n```"
+SPACED_CODE_COMPRESSED = main.pipeline.compress(main.pipeline.Prompt(SPACED_CODE), ["code"]).text
+
+
+@pytest.mark.parametrize(
+    "body, counts",
+    [
+        ({"prompt": "hello"}, {"hello": 2**63}),
+        ({"prompt": "hello"}, {"hello": 10**30}),
+        ({"prompt": "hello"}, {"hello": -1}),
+        ({"prompt": "hello", "system": "Be brief."}, {"hello": 2**63 - 1, "Be brief.": 1}),
+        # concise adds a system prompt, so only the counts after compression add up to 2**63
+        ({"prompt": "hello", "stages": ["concise"]}, {"hello": 2**63 - 1, main.pipeline.CONCISE_INSTRUCTION: 1}),
+        # code shortens the prompt, so only the counts before compression add up to 2**63
+        (
+            {"prompt": SPACED_CODE, "system": "Be brief.", "stages": ["code"]},
+            {SPACED_CODE: 2**63 - 1, SPACED_CODE_COMPRESSED: 1, "Be brief.": 1},
+        ),
+    ],
+    ids=[
+        "2**63", "10**30", "negative", "two-that-add-up-to-2**63",
+        "compressed-counts-add-up-to-2**63", "uncompressed-counts-add-up-to-2**63",
+    ],
+)
+def test_real_sdk_token_count_reply_with_a_count_the_db_cant_hold(monkeypatch, client, body, counts):
+    # The db's INTEGER columns hold up to 2**63 - 1. A bigger count, or two that add
+    # up to more (the prompt's and the system prompt's), couldn't be saved, and the
+    # request was answered 200 with the request_id of a row that wasn't there. A
+    # negative count isn't one either
+    sent = []
+    fake_gemini_http_like_main(monkeypatch, count_tokens_by_text(counts, sent))
+    response = client.post("/ask", json=body)
+    [row] = db.fetch_requests()
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == {"status": db.STATUS_UPSTREAM_ERROR, "request_id": row["request_id"]}
+    assert row["status"] == db.STATUS_UPSTREAM_ERROR
+    assert row["http_status"] == 200
+    assert row["input_tokens_raw"] is None
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "body, counts",
+    [
+        ({"prompt": "hello"}, {"hello": 2**63 - 1}),
+        ({"prompt": "hello", "system": "Be brief."}, {"hello": 2**63 - 2, "Be brief.": 1}),
+    ],
+    ids=["one-count", "two-that-add-up-to-it"],
+)
+def test_real_sdk_biggest_token_count_the_db_holds_is_saved(monkeypatch, client, body, counts):
+    sent = []
+    fake_gemini_http_like_main(monkeypatch, count_tokens_by_text(counts, sent))
+    response = client.post("/ask", json=body)
+    [row] = db.fetch_requests()
+
+    assert response.status_code == 200
+    assert response.json()["request_id"] == row["request_id"]
+    assert row["status"] == db.STATUS_OK
+    assert row["input_tokens_raw"] == row["input_tokens_compressed"] == 2**63 - 1
+    assert len(sent) == 1
+
+
 def test_real_sdk_token_count_that_fails_before_sending_is_ours(monkeypatch, client):
     # the SDK refuses some model names with a ValueError too, before anything is sent
     sent = []
@@ -631,6 +706,31 @@ def test_real_sdk_token_count_that_isnt_a_number(monkeypatch, client, field, col
     assert row[column] is None  # not stored, the summary adds these up
     assert all(row[other] == 7 for other in TOKEN_FIELDS.values() if other != column)
     assert db.summarize_requests()["tokens"][column] is None
+
+
+@pytest.mark.parametrize(
+    "value, saved", [(2**63, None), (10**30, None), (-1, None), (2**63 - 1, 2**63 - 1)],
+    ids=["2**63", "10**30", "negative", "2**63-1"],
+)
+@pytest.mark.parametrize("field, column", list(TOKEN_FIELDS.items()))
+def test_real_sdk_token_count_the_db_cant_hold_is_saved_as_null(monkeypatch, client, field, column, value, saved):
+    # The db's INTEGER columns hold up to 2**63 - 1. A bigger number couldn't be
+    # saved, and the request was answered with the request_id of a row that wasn't
+    # there. It's left out like a count that isn't a number, and so is a negative
+    # one. over_limit_by, worked out from output_tokens, fits too
+    usage = {**dict.fromkeys(TOKEN_FIELDS, 7), field: value}
+    fake_gemini_http(monkeypatch, lambda request: httpx.Response(200, json=real_body(usage=usage)))
+
+    response = client.post("/ask", json={"prompt": "hello", "soft_output_limit": 5})
+    [row] = db.fetch_requests()
+
+    assert response.status_code == 200
+    assert response.json()["request_id"] == row["request_id"]
+    assert row["status"] == db.STATUS_OK
+    assert row[column] == saved
+    assert all(row[other] == 7 for other in TOKEN_FIELDS.values() if other != column)
+    assert row["over_limit_by"] == (None if row["output_tokens"] is None else row["output_tokens"] - 5)
+    assert db.summarize_requests()["tokens"][column] == saved
 
 
 @pytest.mark.parametrize("bad_id", [["v1_abc"], {"id": "v1_abc"}, 5])
