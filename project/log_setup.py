@@ -15,10 +15,11 @@ app.log.YYYY-MM-DD and a fresh app.log is started, keeping the last 14 days.
 Several processes can log there at once (each uvicorn --workers worker, or a
 benchmark run beside the server): the first to log after midnight renames the
 file and the others move to the new one. On Windows a file can't be renamed
-while another process is writing to it: if one is at that moment, the line is
-written to the old file instead of being lost, and the next line tries again,
-so lines from after midnight can end up in the day before's file. logs/ is
-gitignored.
+while another process has it open (writing a line, or reading app.log): if one
+does at that moment, the line is written to the old file instead of being lost,
+and the next line tries again. So lines from after midnight can end up in the
+day before's file, or, if no process that logged before midnight logs again,
+the day before's lines end up in the next day's file. logs/ is gitignored.
 """
 
 import logging
@@ -67,9 +68,11 @@ class _SharedLogFile(TimedRotatingFileHandler):
     Windows can't rename a file that any process has open (Python opens files
     without FILE_SHARE_DELETE), so without fcntl (on Windows) app.log is open
     only while a line is written to it, and doRollover compares app.log with the
-    file the last line went to. If the rename fails anyway (another process is
-    writing at that moment, or renamed it first), the line goes into app.log as
-    it is, and the next one tries again.
+    file the last line went to. If the rename fails anyway (another process has
+    app.log open at that moment, or renamed it first), the line goes into app.log
+    as it is, and the next one tries again. A line is still lost if its process
+    opens app.log in the instant another one renames it, as Windows refuses the
+    open then (trying again would need a sleep while logging).
     """
 
     _file = None  # os.stat of the file it writes to (on Windows that's closed between lines)
