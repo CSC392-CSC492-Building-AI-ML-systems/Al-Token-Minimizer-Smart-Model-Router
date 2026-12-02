@@ -457,6 +457,13 @@ def returns_through_finally(returns):
             + "        x  =  1\n" * 250)
 
 
+def functions_in_try(functions):
+    # Each function returns, but a return leaves its function, not the try
+    # statement it's defined in
+    return ("def f():\n\n    try:\n" + "".join(f"        def g{i}():  return 1\n" for i in range(functions))
+            + "    finally:\n" + "        x  =  1\n" * 250)
+
+
 def nested_finally(depth):
     # Each try statement in a finally block doubles the code compile() writes
     # for what that holds
@@ -531,14 +538,16 @@ TYPE_PARAMETERS = pytest.mark.skipif(sys.version_info < (3, 12), reason="type pa
 # compile() write code for 100,000 nodes more than it has. That is 100,000
 # nodes for 99 returns through the finally block, 74,000 and 147,000 for try
 # statements nested 13 and 14 deep, 99,500 and 100,200 for 315 and 316 names
-# bound, and 91,000 and 101,000 for 28 and 29 names bound in two orders. Then
-# 1,000 keywords of a call, a class and a class pattern, a scope that sees
-# 1,000 names a function binds or 1,000 names declared global, 2,000
-# operations on two numbers, and an f-string with 1,000 braces (only before
-# Python 3.12 do f-strings take ast.parse long). Names the module and a class
-# bind don't count. Since Python 3.12, the scopes of type parameters and type
-# aliases count too: 1,000 type parameters with bounds, and a type alias in a
-# function binding 1,000 names with it.
+# bound, and 91,000 and 101,000 for 28 and 29 names bound in two orders, but
+# only 1,000 for the returns of 100 functions defined in a try block, which
+# don't make compile() write its finally block again. Then 1,000 keywords of a
+# call, a class and a class pattern, a scope that sees 1,000 names a function
+# binds or 1,000 names declared global, 2,000 operations on two numbers, and
+# an f-string with 1,000 braces (only before Python 3.12 do f-strings take
+# ast.parse long). Names the module and a class bind don't count. Since Python
+# 3.12, the scopes of type parameters and type aliases count too: 1,000 type
+# parameters with bounds, and a type alias in a function binding 1,000 names
+# with it.
 @pytest.mark.parametrize(("source", "compiled"), [
     ("".join(SCOPES) * 375, True),
     ("".join(SCOPES) * 375 + SCOPES[0], False),
@@ -552,6 +561,7 @@ TYPE_PARAMETERS = pytest.mark.skipif(sys.version_info < (3, 12), reason="type pa
     (binding(316), False),
     (binding(28, reordered=True), True),
     (binding(29, reordered=True), False),
+    (functions_in_try(100), True),
     (keywords(1000), True),
     (keywords(1001), False),
     (keywords(1000, "class C({}):\n\n    pass\n"), True),
@@ -573,11 +583,12 @@ TYPE_PARAMETERS = pytest.mark.skipif(sys.version_info < (3, 12), reason="type pa
     pytest.param(type_alias(1001), False, marks=TYPE_PARAMETERS),
 ], ids=["3000-scopes", "3001-scopes", "scopes-20-deep", "scopes-21-deep", "99-returns-through-finally",
         "100-returns-through-finally", "finally-13-deep", "finally-14-deep", "315-names-bound", "316-names-bound",
-        "28-names-reordered", "29-names-reordered", "1000-keywords", "1001-keywords", "1000-class-keywords",
-        "1001-class-keywords", "1000-pattern-keywords", "1001-pattern-keywords", "1000-names-used-further-in",
-        "1001-names-used-further-in", "1000-names-declared-global", "1001-names-declared-global",
-        "1001-names-not-passed-on", "2000-folds", "2001-folds", "1000-f-string-braces", "1001-f-string-braces",
-        "1000-type-parameters", "1001-type-parameters", "1000-names-with-type-alias", "1001-names-with-type-alias"])
+        "28-names-reordered", "29-names-reordered", "returns-in-functions-in-try", "1000-keywords",
+        "1001-keywords", "1000-class-keywords", "1001-class-keywords", "1000-pattern-keywords",
+        "1001-pattern-keywords", "1000-names-used-further-in", "1001-names-used-further-in",
+        "1000-names-declared-global", "1001-names-declared-global", "1001-names-not-passed-on", "2000-folds",
+        "2001-folds", "1000-f-string-braces", "1001-f-string-braces", "1000-type-parameters",
+        "1001-type-parameters", "1000-names-with-type-alias", "1001-names-with-type-alias"])
 def test_python_that_compile_would_take_long_on_passes_through_uncompiled(monkeypatch, source, compiled):
     compiles = []
 
