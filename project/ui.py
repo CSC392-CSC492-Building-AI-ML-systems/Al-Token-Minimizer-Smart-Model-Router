@@ -336,7 +336,7 @@ with tab_ask:
     with st.expander("Privacy notice", expanded=False):
         privacy_summary()
 
-    with st.form("ask_form"):
+    with st.container(border=True):
         prompt = st.text_area("Prompt", height=180, placeholder="Type your prompt here...")
         system = st.text_area(
             "System prompt (optional)", height=80, help="Sent as Gemini's system_instruction"
@@ -379,8 +379,8 @@ with tab_ask:
             + ("" if PREVIEW_AVAILABLE else " Unavailable: the compressor code couldn't be imported here."),
         )
 
-        
-        submitted = st.form_submit_button("Send", type="primary")
+        reviews = review and PREVIEW_AVAILABLE and bool(compression) and compression != NO_COMPRESSION
+        submitted = st.button("Compress" if reviews else "Send", type="primary", key="ask_submit")
 
     if submitted:
         st.session_state.pending = None  # a new submit replaces any request still under review
