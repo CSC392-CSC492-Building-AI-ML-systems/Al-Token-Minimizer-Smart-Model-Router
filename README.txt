@@ -6,6 +6,14 @@ reuse answers to questions that mean the same (semantic cache, needs Redis).
 It currently proxies one Gemini model, gemini-3.5-flash. Model selection/routing
 and verified dollar pricing are not implemented yet.
 
+QUICK START (TAs: see TA_GUIDE.md for setup and a feature walkthrough)
+
+    cd project
+    uv run python start.py
+
+start.py asks for your Gemini API key, starts Redis in Docker, builds the KB
+index, then starts the server and the UI. The manual steps are below.
+
 From the project folder, install dependencies and start the server:
 
     uv sync --locked
