@@ -1,4 +1,4 @@
-AI TOKEN MINIMIZER / COMPRESSION PROXY
+# AI TOKEN MINIMIZER / COMPRESSION PROXY
 
 This project reduces model usage in four ways: compact code in input prompts,
 encourage concise complete answers, reuse exact answers when requested, and
@@ -6,7 +6,7 @@ reuse answers to questions that mean the same (semantic cache, needs Redis).
 It currently proxies one Gemini model, gemini-3.5-flash. Model selection/routing
 and verified dollar pricing are not implemented yet.
 
-QUICK START (TAs: see TA_GUIDE.md for setup and a feature walkthrough)
+## QUICK START (TAs: see TA_GUIDE.md for setup and a feature walkthrough)
 
     cd project
     uv run python start.py
@@ -37,7 +37,7 @@ Interactive API documentation: http://127.0.0.1:8000/docs
 If a machine's uv configuration redirects PyPI, use UV_NO_CONFIG=1 and
 --default-index https://pypi.org/simple for dependency installation.
 
-HOW THE CODE FITS TOGETHER
+## HOW THE CODE FITS TOGETHER
 
     ask.py / HTTP caller
       -> main.py: validate request, add knowledge-base chunks if asked
@@ -57,7 +57,7 @@ formulas are placeholders; the service leaves uncached cost_usd unknown.
 compressor/compressor.py is an older unused placeholder; pipeline.py is the
 active extension point. log_setup.py handles metadata-only application logs.
 
-ASK API AND CLI
+# ASK API AND CLI
 
 POST http://127.0.0.1:8000/ask with JSON:
 
@@ -101,7 +101,7 @@ GEMINI_TIMEOUT_SECONDS plus a minute, reading the setting from the environment o
 .env as the server does. The UI's request timeout starts at the same value, and goes
 up to that wait for the longest GEMINI_TIMEOUT_SECONDS, 432060 seconds.
 
-COMPRESSION LEVELS (CSC-14, CSC-16, CSC-17)
+## COMPRESSION LEVELS (CSC-14, CSC-16, CSC-17)
 
     none   Unchanged user and system prompts. Default and benchmark baseline.
     light  Add a concise-answer system instruction.
@@ -169,7 +169,7 @@ input-token saving is valid when concise guidance adds more input than code save
 If code compaction increases the actual model token count, the service restores
 the original user text while retaining any selected concise-answer guidance.
 
-KNOWLEDGE BASE
+## KNOWLEDGE BASE
 
 Optional, off by default. With "kb": true (ask.py --kb) the 3 chunks of the
 FastAPI tutorial pages in kb/corpus/ closest to the prompt are put before it,
@@ -228,7 +228,7 @@ set, so a gap of a question or two isn't conclusive. kb.evaluate indexes
 kb/corpus/ afresh each run, so the pages added through /kb don't change these
 numbers.
 
-SOFT OUTPUT LIMIT (CSC-19)
+## SOFT OUTPUT LIMIT (CSC-19)
 
 An optional add-on, off by default, so the compression levels above (none
 included) behave exactly as described unless a request asks for it. There is
@@ -247,7 +247,7 @@ The limit is part of the cache identity, so an answer written for one limit is
 not reused for another. Cache hits generate nothing new and have no over-limit
 flags.
 
-EXACT-MATCH CACHE (CSC-18)
+## EXACT-MATCH CACHE (CSC-18)
 
     cache="off"      Default. Skip lookup and storage.
     cache="use"      Reuse an exact answer or generate and populate on a miss.
@@ -273,7 +273,7 @@ newly consumed provider tokens and upstream cost are zero. cache_status is one
 of off, disabled, miss, hit, refresh. Gemini's cached_tokens describes provider
 prompt caching and is separate from this response cache.
 
-SEMANTIC CACHE
+## SEMANTIC CACHE
 
 With cache="use", an exact miss then looks for an earlier question that means
 the same (bge-small embeddings, stored in Redis) and returns its answer without
@@ -350,7 +350,7 @@ milliseconds, longer on a slow Redis) a question that means the same misses the
 semantic cache, or gets the stored answer a cache="refresh" is replacing,
 unless the exact cache, filled before the reply, has it.
 
-Settings in .env:
+### Settings in .env:
 
     CACHE_ENABLED=false                     turns off both caches
     EXACT_CACHE_ENABLED=false               turns off only the exact cache
@@ -409,7 +409,7 @@ the server keeps the cache (Redis runs separately); restarting the Redis
 container or the computer empties it, and a running server goes on with the
 empty cache.
 
-REDIS (DOCKER)
+## REDIS (DOCKER)
 
 The semantic cache stores its entries in Redis Stack (Redis plus vector
 search), run in Docker. docker-compose.yml in the project folder sets it up:
@@ -445,7 +445,7 @@ The server doesn't start Docker or Redis itself, start them before it. Redis
 Insight (a desktop app) can also browse the data: connect to 127.0.0.1:6379.
 REDIS_URL in .env points the server at a different Redis.
 
-TELEMETRY AND PRIVACY
+## TELEMETRY AND PRIVACY
 
     uv run --frozen python db.py summary
     uv run --frozen python db.py summary --json
@@ -473,7 +473,7 @@ kb.benchmark always saves each question and answer in kb/results/*/results.jsonl
 and comparison_benchmark always saves the answers in its report.json and prints
 them, so delete those results when the questions or documents are private.
 
-BENCHMARK WORKLOAD AND CACHE EVALUATION (CSC-22)
+## BENCHMARK WORKLOAD AND CACHE EVALUATION (CSC-22)
 
     uv run --frozen python -m benchmark list
     uv run --frozen python -m benchmark run --repeats 1 --no-judge
@@ -512,7 +512,7 @@ original run. Without --no-judge, failed eligible checks may send the question,
 expected answer, and reply to Jev via OpenRouter when OPEN_ROUTER_KEY is set.
 The run metadata records settings and pipeline fingerprints for reproducibility.
 
-VALIDATION
+## VALIDATION
 
     uv run --frozen pytest -q
 
@@ -523,7 +523,7 @@ Mocked tests establish implementation behavior. Real model quality, output-token
 savings, and live latency still need a benchmark run with valid credentials.
 
 
-UI 
+## UI 
 
     uv run streamlit run ui.py
 
