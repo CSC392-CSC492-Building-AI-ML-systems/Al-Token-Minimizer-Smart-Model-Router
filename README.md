@@ -237,7 +237,8 @@ that answers it. On them, semantic found the answer in the top 3 most often
 top 3, vs 530 and 546), which is why it's the default. 27 questions is a small
 set, so a gap of a question or two isn't conclusive. kb.evaluate indexes
 kb/corpus/ afresh each run, so the pages added through /kb don't change these
-numbers.
+numbers. To compare sending no docs, the chunks and all the docs with real
+Gemini calls, see KNOWLEDGE BASE BENCHMARK below.
 
 ## SOFT OUTPUT LIMIT (CSC-19)
 
@@ -522,6 +523,37 @@ report works without retained answers; grade requires --save-replies on the
 original run. Without --no-judge, failed eligible checks may send the question,
 expected answer, and reply to Jev via OpenRouter when OPEN_ROUTER_KEY is set.
 The run metadata records settings and pipeline fingerprints for reproducibility.
+
+## KNOWLEDGE BASE BENCHMARK
+
+    uv run --frozen python -m kb.benchmark
+    uv run --frozen python -m kb.benchmark --docs zorbit
+    uv run --frozen python -m kb.benchmark --modes none chunks
+    uv run --frozen python -m kb.benchmark --limit 3
+
+Compares three ways of giving Gemini the docs for a question, each sent through
+the same code as POST /ask with caching and compression off:
+
+    none    just the question, like /ask without kb
+    chunks  the top 3 semantic chunks, like /ask with kb=true
+    whole   every page of the doc set
+
+There are two doc sets, picked with --docs. fastapi (the default) is the
+FastAPI tutorial in kb/corpus/ with the 27 kb.evaluate questions; Gemini
+already knows FastAPI, so it shows what the KB adds to a topic the model has
+seen. zorbit is the docs of Zorbit, a made-up product, in kb/zorbit/corpus/
+with 25 questions in kb/zorbit/cases.py; Gemini can't have seen them, so it can
+only answer from what it's given. Each doc set gets its
+own index in kb/results/index/, so the KB that /ask uses isn't touched.
+
+The report compares the tokens Gemini reports and how many answers contain an
+expected keyword, over the questions answered in every mode. The keyword check
+is rough: check failed answers by hand in results.jsonl before trusting a count.
+Each run makes one real Gemini call per question per mode (81 for fastapi, 75
+for zorbit) and can incur usage; whole-docs requests are large, so a free-tier
+key may be rate limited, and the run waits and retries (--delay, --retries,
+--backoff). Runs write kb/results/<UTC time>-<docs>/ with telemetry.db,
+results.jsonl (every answer), summary.json and report.txt.
 
 ## VALIDATION
 
