@@ -6,6 +6,15 @@ reuse answers to questions that mean the same (semantic cache, needs Redis).
 It currently proxies one Gemini model, gemini-3.5-flash. Model selection/routing
 and verified dollar pricing are not implemented yet.
 
+## DEPENDENCIES
+1. uv (required).
+
+    macOS/Linux: curl -LsSf https://astral.sh/uv/install.sh | sh
+    Windows (PowerShell): powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+
+2. Docker Desktop (optional, needed for the semantic cache): https://www.docker.com/products/docker-desktop/. Open it before step 2.
+3. A Gemini API key: use the key we posted in the Discord channel, or get your own for free at https://aistudio.google.com/apikey. The first time you run start.py, it asks you to paste the key into the terminal. Nothing shows while you paste, like a password prompt; press Enter. The key is saved to project/.env, so it only asks once.
+
 ## QUICK START (TAs: see TA_GUIDE.md for setup and a feature walkthrough)
 
     cd project
