@@ -547,13 +547,10 @@ only answer from what it's given. Each doc set gets its
 own index in kb/results/index/, so the KB that /ask uses isn't touched.
 
 The report compares the tokens Gemini reports and how many answers contain an
-expected keyword, over the questions answered in every mode. The keyword check
-is rough, so check failed answers by hand in results.jsonl before trusting a count.
+expected keyword, over the questions answered in every mode.
 Each run makes one real Gemini call per question per mode (81 for fastapi, 75
-for zorbit) and can incur usage. Whole-docs requests are large, so a free-tier
-key may be rate limited, and the run waits and retries (--delay, --retries,
---backoff). Runs write kb/results/<UTC time>-<docs>/ with telemetry.db,
-results.jsonl (every answer), summary.json and report.txt.
+for zorbit) and can incur usage. Runs write kb/results/<UTC time>-<docs>/ with
+telemetry.db, results.jsonl (every answer), summary.json, and report.txt.
 
 ## VALIDATION
 
